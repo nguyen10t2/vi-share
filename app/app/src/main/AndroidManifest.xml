@@ -33,6 +33,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- PoC: trigger smoke test qua adb broadcast (shortcut — gỡ trước release) -->
+        <receiver
+            android:name=".smoke.TestTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="dev.vishare.app.smoke.START_SERVER" />
+                <action android:name="dev.vishare.app.smoke.START_CLIENT" />
+                <action android:name="dev.vishare.app.smoke.SAS_STOP" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

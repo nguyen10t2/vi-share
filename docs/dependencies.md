@@ -36,7 +36,7 @@ Tất cả phiên bản là **max stable trên crates.io tại thời điểm ki
 | `anyhow` | 1.0.104 | Lỗi tầng ứng dụng | pure Rust | 1.68 | **Không cần** trong thư viện FFI |
 | `jni` | 0.22.4 | Raw JNI | cần NDK/JVM | 1.85 | **Không cần** — xem §5 |
 
-**Kotlin side:** `net.java.dev.jna:jna:5.12.0@aar` (bắt buộc — binding UniFFI Kotlin gọi native qua JNA, không phải JNI) và `kotlinx-coroutines-core ≥ 1.6`. *(Nguồn: [UniFFI Kotlin/Gradle docs](https://mozilla.github.io/uniffi-rs/latest/kotlin/gradle.html))*
+**Kotlin side:** `net.java.dev.jna:jna:5.12.0@aar` (bắt buộc — binding UniFFI Kotlin gọi native qua JNA, không phải JNI) và `kotlinx-coroutines-core ≥ 1.6`. *(Nguồn: [UniFFI Kotlin/Gradle docs](https://mozilla.github.io/uniffi-rs/latest/kotlin/gradle.html))* — **đã thêm** vào `app/app/build.gradle.kts` (coroutines qua version catalog).
 
 ---
 
@@ -51,6 +51,7 @@ Tất cả phiên bản là **max stable trên crates.io tại thời điểm ki
 ### rustls 0.23.46
 - **Crypto provider [Fact]:** rustls 0.23 mặc định `aws-lc-rs`; `ring` chọn được qua feature `ring`.
 - **[Recommendation]** Dùng **`ring`** (đúng default của quinn 0.11 `rustls-ring`, cũng là default của rcgen 0.14). Lý do: `aws-lc-sys` build C/ASM, cần CMake + C toolchain trỏ vào NDK; `ring` build với `cc` + NDK clang là đủ. Trên Android, hiệu năng chênh lệch không đáng kể cho use case chia sẻ file.
+- **[Fact — Phase 0 thực địa]** Manifest hiện tại: `rustls = { default-features = false, features = ["ring"] }` — tắt default feature để **loại `aws-lc-rs`** khỏi dependency tree. Nếu để default, cả 2 provider cùng compile → `rustls::...builder()` panic "multiple providers" trừ khi gọi `install_default()`. `transport::config::install_crypto_provider()` vẫn install `ring` tường minh.
 - 0.24 chỉ có bản `dev` — không dùng.
 
 ### rcgen 0.14.10
@@ -71,7 +72,7 @@ Tất cả phiên bản là **max stable trên crates.io tại thời điểm ki
 - **[Recommendation]** Dùng postcard cho **control plane**. Data plane (`FILE_DATA`) gửi **raw byte** trên stream, không qua serde.
 
 ### uniffi 0.32.2
-- **[Fact]** `uniffi_cli` **không tồn tại** trên crates.io — CLI đến từ crate `uniffi` với feature `cli` (`cargo run --features=uniffi/cli --bin uniffi-bindgen`). `uniffi_bindgen` 0.32.2 là transitive, không khai báo trực tiếp.
+- **[Fact]** `uniffi_cli` **không tồn tại** trên crates.io — CLI đến từ crate `uniffi` với feature `cli`. `uniffi_bindgen` 0.32.2 là transitive, không khai báo trực tiếp. Workspace Cargo là manifest ảo nên `cargo run --features=uniffi/cli --bin uniffi-bindgen` từ root **không** tìm thấy bin; cách chạy đã xác nhận: bin `uniffi-bindgen` (`uniffi::uniffi_bindgen_main()`) khai báo trong `vishare-ffi` + `cargo run -p vishare-ffi --features uniffi/cli --bin uniffi-bindgen -- generate --library ...`.
 - **[Fact]** Proc-macro mode (`#[uniffi::export]` + `uniffi::setup_scaffolding!()`) là khuyến nghị hiện tại; chế độ "chỉ UDL" chính thức deprecated. Proc-macro **bắt buộc** library mode (`generate --library`).
 - **[Fact]** Binding metadata nhúng trong `.so` là platform-agnostic — sinh Kotlin binding từ desktop build cũng được.
 - **[Assumption]** UniFFI không khai báo MSRV; proc-macro được docs mô tả là "relatively new… things may change". Rủi ro chấp nhận được: API ổn định quanh 0.28–0.32.

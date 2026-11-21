@@ -6,9 +6,9 @@
 ## A. PoC (bắt buộc trước mọi code sản phẩm)
 
 - [x] P1 — P2P Network visibility + egress path → [`p1-network-binding.md`](p1-network-binding.md) — **đạt có điều kiện: unbound UDP echo qua P2P, bind-address/test3 không hoạt động**
-- [ ] P2 — FD handover + build pipeline → [`p2-fd-pipeline.md`](p2-fd-pipeline.md) — **build pipeline pass arm64; FD handover vẫn cần app Android và test thiết bị**
-- [ ] P3 — SAS parity → [`p3-sas-parity.md`](p3-sas-parity.md) — **bị chặn: phụ thuộc P2 và 2 máy Android**
-- [ ] P4 — Screen-off / idle survival → [`p4-survival.md`](p4-survival.md) — **bị chặn: cần app Android và thiết bị thật**
+- [x] P2 — FD handover + build pipeline → [`p2-fd-pipeline.md`](p2-fd-pipeline.md) — **PASS: handshake Android↔Android qua FD handover 5/5, fd sạch, pipeline 1 lệnh; smoke Android↔Desktop bị chặn do MIUI routing (môi trường)**
+- [x] P3 — SAS parity → [`p3-sas-parity.md`](p3-sas-parity.md) — **PASS: 2 máy thật 5/5 cùng mã, MITM 2 session khác mã, golden value có test**
+- [ ] P4 — Screen-off / idle survival → [`p4-survival.md`](p4-survival.md) — **bị chặn: cần engine transfer file ≥500 MB (mã sản phẩm) + test tại chỗ**
 - [x] Ghi "Kết luận PoC" vào từng file (mẫu có sẵn cuối mỗi file) — mỗi file ghi trạng thái chưa thực hiện, không suy diễn pass
 
 ## B. Dọn workspace
@@ -22,12 +22,12 @@
 
 - [x] `vishare-core`: ghim đúng các phiên bản audit trong `Cargo.toml`
 - [x] `vishare-ffi`: ghim `uniffi 0.32.2` (`cli` + `build`)
-- [ ] Kotlin side (chuẩn bị cho P2/Phase 4): `net.java.dev.jna:jna:5.12.0@aar`, `kotlinx-coroutines-core ≥ 1.6`
+- [x] Kotlin side (chuẩn bị cho P2/Phase 4): `net.java.dev.jna:jna:5.12.0@aar`, `kotlinx-coroutines-core ≥ 1.6`
 - [x] Không thêm dependency ngoài [`../dependencies.md`](../dependencies.md) §2
 
 ## Done when
 
-- [ ] P1–P4 có kết quả thiết bị; P1 đã fail, P2/P3/P4 chưa pass
-- [x] `cargo test --workspace` chạy xanh trên desktop (skeleton)
-- [x] `cargo ndk -t arm64-v8a build` ra được `.so` — NDK r29, `cargo-ndk 4.1.2`, `.so` arm64 đã đẩy lên OPPO PLD110/Android 16
-- [ ] Kết luận P1 đã được ghi vào [`../android-networking.md`](../android-networking.md) §2.2/§5 — chờ test thiết bị
+- [ ] P1–P4 có kết quả thiết bị; P1/P2/P3 đạt, **P4 chưa chạy** (cần engine transfer — ngoài phạm vi PoC hiện tại)
+- [x] `cargo test --workspace` chạy xanh trên desktop (6 test: SAS golden/format/parity/MITM)
+- [x] `cargo ndk -t arm64-v8a build` ra được `.so` — NDK r29, `cargo-ndk 4.1.2`, `.so` arm64 đã chạy trên cả OPPO PLD110 + Xiaomi 2201117SG
+- [x] Kết luận P1 đã được ghi vào [`../android-networking.md`](../android-networking.md) §2.2/§5 — đã ghi; thêm phát hiện MIUI policy routing (xem [`p2-fd-pipeline.md`](p2-fd-pipeline.md) Kết luận)

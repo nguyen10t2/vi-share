@@ -10,7 +10,7 @@ path = "lib.rs"
 
 [dependencies]
 quinn = "=0.11.12"
-rustls = { version = "=0.23.46", features = ["ring"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
 rcgen = "=0.14.10"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 blake3 = "=1.8.7"

@@ -1,0 +1,173 @@
+package dev.vishare.app.p2p
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pInfo
+import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+
+/**
+ * Điều khiển Wi-Fi Direct cho PoC: tạo nhóm (máy A), quét/kết nối (máy B),
+ * theo dõi địa chỉ P2P của cả 2 phía (`docs/todos/p1-network-binding.md` §2).
+ */
+class P2pController(
+    private val context: Context,
+    private val log: (String) -> Unit,
+) {
+    private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
+    private var channel: WifiP2pManager.Channel? = null
+
+    /** Địa chỉ P2P của máy này trên interface p2p (GO hoặc client). */
+    var localP2pAddress: InetAddress? = null
+        private set
+
+    /** Địa chỉ GO — đích gửi của client. */
+    var targetAddress: InetAddress? = null
+        private set
+
+    /** Tên interface p2p (vd `p2p-p2p0-0`) từ `WifiP2pGroup`. */
+    var p2pInterfaceName: String? = null
+        private set
+
+    private val connectionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return
+            manager.requestConnectionInfo(channel) { info ->
+                log(
+                    "Connection: formed=${info.groupFormed}, GO=${info.isGroupOwner}," +
+                        " address=${info.groupOwnerAddress?.hostAddress}",
+                )
+                if (info.groupFormed) refreshP2pAddress(info)
+            }
+        }
+    }
+
+    fun register() {
+        channel = manager.initialize(context, context.mainLooper, null)
+        val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(connectionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(connectionReceiver, filter)
+        }
+    }
+
+    fun unregister() {
+        context.unregisterReceiver(connectionReceiver)
+        channel?.let { manager.stopPeerDiscovery(it, null) }
+    }
+
+    /** A: tạo nhóm autonomous (A làm GO). */
+    fun createGroup() {
+        manager.createGroup(channel, listener("createGroup"))
+    }
+
+    fun removeGroup() {
+        manager.removeGroup(channel, listener("removeGroup"))
+    }
+
+    /** B: quét peer đầu tiên và kết nối. */
+    fun discoverPeers() {
+        manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                log("discoverPeers: success")
+                manager.requestPeers(channel) { peers ->
+                    log("Peers: ${peers.deviceList.size}")
+                    peers.deviceList.firstOrNull()?.let { device ->
+                        log("Peer: ${device.deviceName} ${device.deviceAddress}")
+                        val config = WifiP2pConfig().apply { deviceAddress = device.deviceAddress }
+                        manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() {
+                                log("connect: success")
+                                manager.requestConnectionInfo(channel) { info ->
+                                    log(
+                                        "Connection (fallback): formed=${info.groupFormed}," +
+                                            " GO=${info.isGroupOwner}," +
+                                            " address=${info.groupOwnerAddress?.hostAddress}",
+                                    )
+                                    if (info.groupFormed) refreshP2pAddress(info)
+                                }
+                            }
+
+                            override fun onFailure(reason: Int) {
+                                log("connect: failed=$reason")
+                            }
+                        })
+                    }
+                }
+            }
+
+            override fun onFailure(reason: Int) {
+                log("discoverPeers: failed=$reason")
+            }
+        })
+    }
+
+    /** `Network` object ứng với interface P2P — kết luận P1: thường không tồn tại. */
+    fun findP2pNetwork(): Network? {
+        val cm = connectivityManager()
+        return cm.allNetworks.firstOrNull {
+            cm.getLinkProperties(it)?.interfaceName == p2pInterfaceName
+        }
+    }
+
+    /** P1 §3: in toàn bộ `Network` objects — đối chiếu interface P2P có hiện không. */
+    fun inventoryNetworks() {
+        val cm = connectivityManager()
+        log("All networks:")
+        cm.allNetworks.forEach { network ->
+            log(
+                "network=${network.networkHandle} iface=${cm.getLinkProperties(network)?.interfaceName} " +
+                    "caps=${cm.getNetworkCapabilities(network)}",
+            )
+        }
+    }
+
+    private fun refreshP2pAddress(info: WifiP2pInfo) {
+        manager.requestGroupInfo(channel) { group ->
+            log("P2P iface=${group.`interface`}")
+            p2pInterfaceName = group.`interface`
+            val iface = NetworkInterface.getByName(group.`interface`)
+            var local: Inet4Address? = null
+            if (iface != null) {
+                val addresses = iface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val address = addresses.nextElement()
+                    if (address is Inet4Address) {
+                        local = address
+                        break
+                    }
+                }
+            }
+            localP2pAddress = local
+            if (info.isGroupOwner) {
+                log("GO local address=${local?.hostAddress}")
+            } else {
+                targetAddress = info.groupOwnerAddress
+                log("Client GO address=${info.groupOwnerAddress?.hostAddress}")
+            }
+            inventoryNetworks()
+        }
+    }
+
+    private fun connectivityManager() =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private fun listener(action: String) = object : WifiP2pManager.ActionListener {
+        override fun onSuccess() {
+            log("$action: success")
+        }
+
+        override fun onFailure(reason: Int) {
+            log("$action: failed=$reason")
+        }
+    }
+}

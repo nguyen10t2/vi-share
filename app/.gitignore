@@ -15,3 +15,6 @@
 local.properties
 .idea/
 gradle/gradle-daemon-jvm.properties
+# Sinh tự động bởi gradle pipeline (cargo-ndk + uniffi-bindgen)
+app/src/main/jniLibs/
+app/src/main/java/uniffi/
