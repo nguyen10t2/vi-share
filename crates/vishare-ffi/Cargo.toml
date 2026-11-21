@@ -1,0 +1,13 @@
+[package]
+name = "vishare-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+vishare-core = { path = "../vishare-core" }
+uniffi = { version = "=0.32.2", features = ["cli", "build"] }
