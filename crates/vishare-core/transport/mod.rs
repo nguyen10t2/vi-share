@@ -4,6 +4,7 @@
 pub mod config;
 pub mod error;
 pub mod insecure;
+pub mod pinned;
 pub mod state;
 
 use std::net::{SocketAddr, UdpSocket};

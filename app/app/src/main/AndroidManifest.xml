@@ -35,6 +35,21 @@
         </activity>
 
         <!-- PoC: trigger smoke test qua adb broadcast (shortcut — gỡ trước release) -->
+        <!-- Headless transfer MVP: điều khiển bằng adb, không cần UI -->
+        <receiver
+            android:name=".transfer.TransferTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="dev.vishare.app.transfer.HOST" />
+                <action android:name="dev.vishare.app.transfer.LAN_HOST" />
+                <action android:name="dev.vishare.app.transfer.LAN_CLIENT" />
+                <action android:name="dev.vishare.app.transfer.CLIENT" />
+                <action android:name="dev.vishare.app.transfer.CONFIRM" />
+                <action android:name="dev.vishare.app.transfer.RESET" />
+                <action android:name="dev.vishare.app.transfer.STOP" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".smoke.TestTriggerReceiver"
             android:exported="true">

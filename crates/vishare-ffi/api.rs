@@ -11,11 +11,7 @@ use crate::error::FfiError;
 /// Sau khi gọi, Kotlin **không** được close socket (quyền sở hữu đã thuộc Rust).
 /// Trả về chuỗi trạng thái để Kotlin log: fd, địa chỉ bind, endpoint.
 #[uniffi::export]
-pub fn start_endpoint(
-    fd: i32,
-    local_addr: String,
-    server_mode: bool,
-) -> Result<String, FfiError> {
+pub fn start_endpoint(fd: i32, local_addr: String, server_mode: bool) -> Result<String, FfiError> {
     Ok(transport::start_from_fd(fd, &local_addr, server_mode)?)
 }
 
@@ -28,7 +24,9 @@ pub fn connect_to(remote_addr: String) -> Result<String, FfiError> {
 /// Server: chấp nhận 1 kết nối đến trong tối đa `timeout_secs` giây.
 #[uniffi::export]
 pub fn accept_one(timeout_secs: i64) -> Result<String, FfiError> {
-    Ok(transport::accept_one(Duration::from_secs(timeout_secs as u64))?)
+    Ok(transport::accept_one(Duration::from_secs(
+        timeout_secs as u64,
+    ))?)
 }
 
 /// Tính SAS từ connection hiện hành với `sid`/`nonce` của lời mời pairing.

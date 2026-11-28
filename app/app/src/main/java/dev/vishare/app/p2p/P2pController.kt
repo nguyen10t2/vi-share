@@ -22,6 +22,9 @@ class P2pController(
     private val context: Context,
     private val log: (String) -> Unit,
 ) {
+    /** Headless transfer hooks — set by TransferRunner; MainActivity không cần. */
+    var onGroupFormed: (() -> Unit)? = null
+    var onConnected: (() -> Unit)? = null
     private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
     private var channel: WifiP2pManager.Channel? = null
 
@@ -150,9 +153,11 @@ class P2pController(
             localP2pAddress = local
             if (info.isGroupOwner) {
                 log("GO local address=${local?.hostAddress}")
+                onGroupFormed?.invoke()
             } else {
                 targetAddress = info.groupOwnerAddress
                 log("Client GO address=${info.groupOwnerAddress?.hostAddress}")
+                onConnected?.invoke()
             }
             inventoryNetworks()
         }

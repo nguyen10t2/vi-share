@@ -221,6 +221,9 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 | Thời gian tạo group (scan + provisioning + DHCP) | [Assumption] vài giây | PoC đo; timeout pairing generous (QR 120s) |
 | Discovery bị throttle/OEM quirk | [Assumption] | Join-by-credentials (API 29) là đường dự phòng bỏ discovery |
 | Mất kết nối khi tắt màn hình | [Fact] power save + idle shutdown trong AOSP | FGS + WifiLock + keep-alive (§6.3) |
+| **OEM chặn P2P**: Xiaomi V2217 (Android 12) `createGroup`/`discoverPeers` trả `failed=0` dù có quyền + location ON; OPPO PLD110 (Android 16) chạy bình thường | [Fact] 2026-11-28 | Fallback Wi-Fi LAN: host bind `wlan0` address, quảng bá qua QR (`LAN_HOST`/`LAN_CLIENT` trong `TransferRunner`) |
+| P2P **không** hiện `Network` trong `getAllNetworks()` (chỉ `wlan0`) — `network.bindSocket` là no-op, bind địa chỉ p2p vẫn hoạt động | [Fact] 2026-11-28 | Đúng fallback §2.2/§3 — không cần `SO_BINDTODEVICE` |
+| Máy 32-bit (armeabi-v7a) không load được `.so` nếu APK chỉ có arm64 | [Fact] | Build cả 2 ABI (`build.gradle.kts`) |
 
 ---
 
@@ -244,7 +247,7 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 
 ## 9. Open items (chưa kết luận — phải PoC)
 
-1. **[Assumption]** P2P group có hiện thành `Network` trong `getAllNetworks()` không (§2.2) — quyết định đường bind socket. Fallback đã có.
+1. ~~**[Assumption]** P2P group có hiện thành `Network` trong `getAllNetworks()` không (§2.2)~~ **Đã kết luận [Fact] 2026-11-28:** không hiện (chỉ `wlan0`); `bindSocket` no-op, bind địa chỉ p2p vẫn chạy OK (§7).
 2. SELinux với `SO_BINDTODEVICE` trên từng OEM (chỉ liên quan fallback).
 3. Hành vi trên Android ≤ 10 (chưa kiểm local-network routing) — **[Recommendation]** đặt minSdk = 26+ và chỉ cam kết test từ Android 11.
 4. Bất kỳ thiết kế nào nhắc `WifiP2pNetworkSpecifier` → coi là bug (§2.1).

@@ -2,14 +2,19 @@
 
 use std::sync::{Arc, OnceLock};
 
-use quinn::crypto::rustls::QuicClientConfig;
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 use super::error::TransportError;
 use super::insecure::SkipServerVerification;
+use super::pinned::FingerprintVerifier;
+use crate::identity::EphemeralIdentity;
 
-/// Tên server_name đưa vào `connect()` — client PoC không verify nên giá trị chỉ để log.
+/// Tên server_name đưa vào `connect()` — verifier quyết định kiểm gì, không kiểm tên.
 pub const SERVER_NAME: &str = "vishare";
+
+/// ALPN bắt buộc cho QUIC (RFC 9001 §8.1).
+pub const ALPN: &[u8] = b"vishare/1";
 
 /// Subject alternative name của cert self-signed PoC.
 const CERT_SUBJECT_ALT_NAME: &str = "vishare.local";
@@ -53,13 +58,49 @@ pub fn server_config() -> Result<quinn::ServerConfig, TransportError> {
 pub fn client_config() -> Result<quinn::ClientConfig, TransportError> {
     install_crypto_provider();
     let verifier = SkipServerVerification::new(crypto_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|err| TransportError::Tls(err.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    let crypto = QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
+    Ok(quinn::ClientConfig::new(Arc::new(crypto)))
+}
+
+/// Server config từ identity ephemeral của session (cert riêng, ALPN `vishare/1`).
+pub fn server_config_for(
+    identity: &EphemeralIdentity,
+) -> Result<quinn::ServerConfig, TransportError> {
+    install_crypto_provider();
+    let mut tls = rustls::ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|err| TransportError::Tls(err.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert_der().clone()], identity.private_key())
+        .map_err(|err| TransportError::Tls(err.to_string()))?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+
+    let crypto =
+        QuicServerConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
+    Ok(quinn::ServerConfig::with_crypto(Arc::new(crypto)))
+}
+
+/// Client config ghim fingerprint cert của A; resumption và 0-RTT tắt.
+pub fn client_config_pinned(fingerprint: [u8; 32]) -> Result<quinn::ClientConfig, TransportError> {
+    install_crypto_provider();
+    let verifier = FingerprintVerifier::new(fingerprint, crypto_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
         .map_err(|err| TransportError::Tls(err.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    tls.enable_early_data = true;
-    let crypto = QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.resumption = rustls::client::Resumption::disabled();
+    tls.enable_early_data = false;
+
+    let crypto =
+        QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
     Ok(quinn::ClientConfig::new(Arc::new(crypto)))
 }

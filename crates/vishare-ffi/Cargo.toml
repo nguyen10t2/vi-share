@@ -15,5 +15,7 @@ required-features = ["uniffi/cli"]
 
 [dependencies]
 vishare-core = { path = "../vishare-core" }
+quinn = "=0.11.12"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread"] }
 uniffi = { version = "=0.32.2", features = ["cli", "build"] }
 thiserror = "=2.0.21"

@@ -115,9 +115,10 @@ Workspace hiện tại đã được gộp về đúng 2 crate `vishare-core` v�
 | Stream | Loại | Nội dung |
 |---|---|---|
 | Control stream (1 cái) | bidirectional, client B mở | Message protocol (§4), postcard + length-prefix |
-| Data stream (1/file) | unidirectional, **người gửi** mở | Raw bytes của file, đúng `size` byte đã khai báo, đóng stream = hết file |
+| Data stream (1/file) | unidirectional, **người gửi** mở | `[u64 LE file_id][raw bytes]` — đúng `size` byte đã khai báo, đóng stream = hết file |
 
 - **[Recommendation]** Control stream mở ngay sau handshake (viết byte đầu tiên từ phía open — **[Fact]** `accept_bi` chỉ hoàn tất khi peer đã ghi).
+- `file_id` 8 byte đầu data stream để nhiều file song song không lẫn stream (QUIC uni stream không mang id).
 - Truyền nhiều file đồng thời: mỗi file một data stream song song — QUIC tự multiplex.
 - **[Recommendation]** Flow control: dựa vào QUIC stream/window control mặc định; không tự chế credit scheme.
 
@@ -176,7 +177,7 @@ enum RejectReason { Declined, Busy, InsufficientSpace, Unsupported }
 | `TRANSFER_ACCEPT` / `TRANSFER_REJECT` | B quyết định | **Phải do người dùng bấm** (user authorization) |
 | `TRANSFER_CANCEL` | Hủy giữa chừng | Đóng data stream tương ứng |
 | `FILE_METADATA` | Khai báo trước khi mở data stream | Trùng metadata trong request (đơn giản hóa: có thể bỏ nếu request đã đủ — **[Recommendation]** giữ để file stream tự chứa |
-| `FILE_DATA` | **Không phải message** — raw bytes trên data stream | Đúng `size` byte rồi đóng stream |
+| `FILE_DATA` | **Không phải message** — raw bytes trên data stream (sau 8 byte `file_id`) | Đúng `size` byte rồi đóng stream |
 | `FILE_COMPLETE` | Người gửi báo xong + digest | Người nhận verify BLAKE3 của mình → khớp mới ghi nhận hoàn tất |
 | `RESUME_REQUEST` / `RESUME_ACK` | Tiếp tục từ `offset` | **[Recommendation]** cho MVP: resume theo offset đơn giản (BLAKE3 incremental của phần đã nhận nằm phía nhận tự quản). Nâng cấp sau nếu cần (xem `implementation-plan.md`) |
 

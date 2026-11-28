@@ -1,0 +1,149 @@
+//! Test desktop của surface FFI: ghép nối qua payload QR + transfer theo FD.
+//!
+//! Giả lập đúng cách Kotlin sẽ gọi: A bind socket → `detachFd`, B quét QR,
+//! hai bên confirm SAS, rồi gửi/nhận file qua FD (SAF).
+
+use std::fs::{self, File};
+use std::net::UdpSocket;
+use std::os::fd::IntoRawFd;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+
+fn temp_dir() -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vishare-ffi-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Ghép nối 1 cặp `Session` trên loopback; trả về (máy A, máy B, thư mục tạm).
+fn paired_sessions() -> (Arc<Session>, Arc<Session>, PathBuf) {
+    let dir = temp_dir();
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let fd = socket.into_raw_fd();
+    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into()).unwrap();
+    let payload = host.invitation_payload().unwrap();
+    assert!(payload.starts_with("vishare-pair.v1?"), "{payload}");
+
+    let client = Session::client(payload, "B".into()).unwrap();
+
+    // B connect + confirm chạy trên thread khác vì cả hai bên đều blocking.
+    let client_thread = {
+        let client = Arc::clone(&client);
+        std::thread::spawn(move || {
+            client.connect(30).unwrap();
+            client.confirm(30).unwrap();
+        })
+    };
+    host.accept(30).unwrap();
+    host.confirm(30).unwrap();
+    client_thread.join().unwrap();
+
+    let sas = host.sas().unwrap();
+    assert_eq!(sas, client.sas().unwrap());
+    assert_eq!(sas.len(), 9, "SAS 8 chữ số + 1 dấu cách");
+    assert_eq!(host.state(), "Paired");
+    assert_eq!(client.state(), "Paired");
+    (host, client, dir)
+}
+
+#[test]
+fn pairing_via_payload_and_fd_transfer() {
+    let (host, client, dir) = paired_sessions();
+    let source = dir.join("source");
+    let destination = dir.join("destination");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+
+    let bytes: Vec<u8> = (0..200_000).map(|i| (i % 251) as u8).collect();
+    let file_path = source.join("hello.txt");
+    fs::write(&file_path, &bytes).unwrap();
+
+    // B gửi trên thread riêng: `request_transfer` chặn tới khi A đồng ý.
+    let send_thread = {
+        let client = Arc::clone(&client);
+        let path = file_path.clone();
+        std::thread::spawn(move || {
+            let fd = File::open(&path).unwrap().into_raw_fd();
+            client.request_transfer(fd, "hello.txt".into())
+        })
+    };
+
+    // A nhận: chờ yêu cầu → mở FD đích → accept → chờ kết quả.
+    let request = host.next_request(10).unwrap().expect("nhận được yêu cầu");
+    assert_eq!(request.filename, "hello.txt");
+    assert_eq!(request.size, 200_000);
+    assert_eq!(request.blake3.len(), 64);
+
+    let dest_path = destination.join("hello.txt");
+    let dest_fd = File::create(&dest_path).unwrap().into_raw_fd();
+    host.accept_transfer(request.file_id, dest_fd).unwrap();
+
+    let done = host.wait_result(30).unwrap().expect("transfer hoàn tất");
+    assert_eq!(done.filename, "hello.txt");
+    assert_eq!(done.size, 200_000);
+    assert_eq!(fs::read(&dest_path).unwrap(), bytes);
+    let summary = send_thread.join().unwrap().unwrap();
+    assert!(summary.contains("size=200000"), "{summary}");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn reject_transfer_reports_reason_to_sender() {
+    let (host, client, dir) = paired_sessions();
+    let source = dir.join("source");
+    fs::create_dir_all(&source).unwrap();
+    let file_path = source.join("no.txt");
+    fs::write(&file_path, b"rejected").unwrap();
+
+    let send_thread = {
+        let client = Arc::clone(&client);
+        let path = file_path.clone();
+        std::thread::spawn(move || {
+            let fd = File::open(&path).unwrap().into_raw_fd();
+            client.request_transfer(fd, "no.txt".into())
+        })
+    };
+
+    let request = host.next_request(10).unwrap().expect("nhận được yêu cầu");
+    host.reject_transfer(request.file_id, RejectReasonFfi::Busy)
+        .unwrap();
+
+    let error = send_thread.join().unwrap().unwrap_err().to_string();
+    assert!(error.contains("Busy"), "{error}");
+    let outcome = host.wait_result(5).unwrap_err().to_string();
+    assert!(outcome.contains("Busy"), "{outcome}");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn close_during_accept_unblocks_the_host() {
+    let dir = temp_dir();
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let fd = socket.into_raw_fd();
+    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into()).unwrap();
+
+    let host_thread = {
+        let host = Arc::clone(&host);
+        std::thread::spawn(move || host.accept(60))
+    };
+    // Kịp để accept vào vòng chờ rồi mới hủy.
+    std::thread::sleep(Duration::from_millis(200));
+    host.close_session();
+    let result = host_thread.join().unwrap();
+    assert!(result.is_err(), "accept phải trả lỗi khi endpoint bị đóng");
+    host.close_session();
+    assert_eq!(host.state(), "Closed");
+
+    fs::remove_dir_all(&dir).ok();
+}

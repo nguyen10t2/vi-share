@@ -1,6 +1,6 @@
 # Implementation Plan — ViShare
 
-> Trạng thái: **Phase 0 P1 đã chốt có điều kiện** — workspace skeleton đã build trên desktop và arm64-v8a; P1 xác nhận unbound UDP qua P2P, bind-address và P2P `Network.bindSocket` không khả dụng trên OPPO Android 16/Xiaomi Android 13. P2–P4 vẫn chưa pass.
+> Trạng thái: **Phase 1–3 desktop core đã xong** — identity/TLS pin, pairing QR+SAS, transfer engine + test loopback (`cargo test` xanh). **FFI `Session` + headless transfer 2 máy thật đã chạy xong (2026-11-28)** — QR → SAS → Paired → truyền file qua FD, MD5/BLAKE3 khớp 2 đầu. UI và P4 screen-off còn chờ; kênh lời mời **QR only** (đã bỏ BLE). Build APK đóng cả `arm64-v8a` + `armeabi-v7a` (máy test có 32-bit). Chi tiết: [`todos/phase-4-android-integration.md`](todos/phase-4-android-integration.md).
 > Ngày: 2026-11-21. Quy ước: **[Fact]** · **[Assumption]** · **[Recommendation]** như các tài liệu cùng bộ.
 > Nguyên tắc: PoC những phần rủi ro nhất **trước**, core test được trên desktop **trước khi** đụng Android, MVP = chia sẻ 1 file giữa 2 máy thật.
 > **Todo checklist chi tiết từng phase/PoC: [`todos/`](todos/)** (tick trực tiếp khi triển khai).

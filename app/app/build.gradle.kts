@@ -42,15 +42,29 @@ val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs")
 val kotlinSourcesDir = layout.projectDirectory.dir("src/main/java")
 val rustAndroidTriple = "aarch64-linux-android"
 
-val buildRust by tasks.registering(Exec::class) {
-    group = "vishare"
-    description = "Build libvishare_ffi.so (arm64-v8a) vào jniLibs qua cargo-ndk"
+// Thiết bị thật có cả 64-bit và 32-bit — đóng cả 2 ABI để app chạy được trên cả hai.
+val buildRustArm64 by tasks.registering(Exec::class) {
     workingDir = rustWorkspace
     commandLine(
         "cargo", "ndk", "-t", "arm64-v8a",
         "-o", jniLibsDir.asFile.absolutePath,
         "build", "-p", "vishare-ffi", "--lib",
     )
+}
+
+val buildRustArmv7 by tasks.registering(Exec::class) {
+    workingDir = rustWorkspace
+    commandLine(
+        "cargo", "ndk", "-t", "armeabi-v7a",
+        "-o", jniLibsDir.asFile.absolutePath,
+        "build", "-p", "vishare-ffi", "--lib",
+    )
+}
+
+val buildRust by tasks.registering {
+    group = "vishare"
+    description = "Build libvishare_ffi.so (arm64-v8a + armeabi-v7a) vào jniLibs qua cargo-ndk"
+    dependsOn(buildRustArm64, buildRustArmv7)
 }
 
 val generateUniffiBindings by tasks.registering(Exec::class) {
