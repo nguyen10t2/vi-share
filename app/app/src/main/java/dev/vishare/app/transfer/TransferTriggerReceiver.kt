@@ -6,13 +6,10 @@ import android.content.Intent
 import android.util.Base64
 import android.util.Log
 
-/** adb-facing controls for the headless transfer MVP (no UI). */
+/** adb-facing controls cho luồng transfer headless (không cần UI). */
 class TransferTriggerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val runner = Companion.runner ?: TransferRunner(context.applicationContext).also {
-            Companion.runner = it
-            it.start()
-        }
+        val runner = TransferRunner.get(context).also { it.start() }
         when (intent.action) {
             ACTION_HOST -> runner.host()
             ACTION_LAN_HOST -> runner.hostLan()
@@ -28,10 +25,7 @@ class TransferTriggerReceiver : BroadcastReceiver() {
             }
             ACTION_RESET -> runner.reset()
             ACTION_CONFIRM -> runner.confirm()
-            ACTION_STOP -> {
-                runner.stop()
-                Companion.runner = null
-            }
+            ACTION_STOP -> runner.stop()
             else -> Log.i(TAG, "unknown action=${intent.action}")
         }
     }
@@ -47,6 +41,5 @@ class TransferTriggerReceiver : BroadcastReceiver() {
         const val ACTION_STOP = "dev.vishare.app.transfer.STOP"
         const val EXTRA_PAYLOAD = "payload"
         const val EXTRA_PAYLOAD_B64 = "payload_b64"
-        var runner: TransferRunner? = null
     }
 }

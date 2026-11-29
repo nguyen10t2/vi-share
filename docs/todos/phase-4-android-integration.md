@@ -3,10 +3,15 @@
 > Todo chi tiết. Kế hoạch: [`../implementation-plan.md`](../implementation-plan.md) §2 Phase 4.
 > Tài liệu nền: [`../android-networking.md`](../android-networking.md) §8 (luồng tích hợp tối thiểu), [`../dependencies.md`](../dependencies.md) §5 (FFI). Kết luận P1–P4 phải sẵn trước.
 
-## Headless transfer MVP — **đã chạy xong trên 2 máy thật (2026-11-28)**
+## UI + Headless transfer MVP — **truyền file 2 máy thật đã chạy xong (2026-11-28)**
 
-UI nằm ở MVP khác, nên luồng truyền file được điều khiển qua `adb broadcast`
-(`TransferTriggerReceiver` + `TransferRunner`, `app/app/src/main/java/dev/vishare/app/transfer/`).
+UI chính: `TransferActivity` (Material3) — ghép nối bằng mã mời text (copy/dán),
+màn SAS với 2 nút **Khớp / Không khớp**, dialog Nhận/Từ chối file đến, chọn file
+gửi bằng SAF picker (`OpenDocument`), màn hoàn tất (size + BLAKE3).
+Màn PoC cũ (`MainActivity`) giữ sau nút **PoC**.
+
+Luồng headless qua `adb broadcast` (`TransferTriggerReceiver` + `TransferRunner`) vẫn
+giữ để test không cần UI.
 
 Build đã đóng **cả 2 ABI** `arm64-v8a` + `armeabi-v7a` — máy Xiaomi V2217 là 32-bit,
 nếu chỉ đóng arm64 thì JNA báo `libvishare_ffi.so not found`.
@@ -63,16 +68,18 @@ chưa test file ≥ 1 GB trên thiết bị.
 ## 3. Kotlin — lifecycle & file
 
 - [ ] FGS `foregroundServiceType="connectedDevice"` bắt đầu từ user action, kèm `WifiLock` ([`../android-networking.md`](../android-networking.md) §6) — **chưa làm** (cần cho P4 screen-off)
-- [x] File I/O: gửi — file mẫu tạo sẵn trong external files dir của app → `request_transfer(fd, ...)`; nhận — mở FD đích trong `files/received/` của app (sanitize tên file: basename, chặn `..`, control chars) → `accept_transfer(file_id, fd)`
-  - shortcut: chưa mở bằng SAF/MediaStore — thay bằng picker thật khi tích hợp MVP giao diện
+- [x] File I/O: gửi — **SAF picker** (`OpenDocument`) mở FD nguồn → `request_transfer(fd, ...)`; nhận — mở FD đích trong `files/received/` của app (sanitize tên file: basename, chặn `..`, control chars — có unit test `FileNameSanitizeTest`) → `accept_transfer(file_id, fd)`
+  - shortcut: đích vẫn trong thư mục app thay Downloads chung của máy — đổi khi cần user thấy file ở app khác
 - [x] FD ownership: sau `detachFd()` Kotlin không close; Rust đóng khi transfer xong
 
-## 4. UI (MVP tối giản)
+## 4. UI (MVP tối giản) — **đã làm (`TransferActivity`, chưa chạy trên máy/emulator)**
 
-- [ ] Màn hình ghép nối: nút "Tạo lời mời" (hiện QR) / "Quét QR"
-- [ ] Màn hình SAS: hiện `"1234 5678"` + 2 nút **Khớp / Không khớp** (không có nút bỏ qua — [`../security.md`](../security.md) §6)
-- [ ] Dialog Accept/Reject khi có transfer đến (hiện tên file + kích thước)
-- [ ] Progress theo file; màn hình hoàn tất (hiện digest BLAKE3 rút gọn)
+- [x] Màn hình ghép nối: nút "Nhận file" (hiện mã mời + Sao chép) / "Gửi file" (dán mã + Kết nối)
+  - shortcut: mã mời dạng **text** thay QR image/scan — thêm thư viện QR + test camera khi có thiết bị
+- [x] Màn hình SAS: hiện `"1234 5678"` (số lớn) + 2 nút **Khớp / Không khớp** (không có nút bỏ qua — [`../security.md`](../security.md) §6); dialog Nhận/Từ chối không dismiss bằng back/click ngoài
+- [x] Dialog Accept/Reject khi có transfer đến (hiện tên file + kích thước + BLAKE3 ngắn)
+- [x] Màn hình hoàn tất (digest BLAKE3 rút gọn + đường dẫn file nhận)
+  - shortcut: progress dạng busy indicator, **không có % theo file** — cần `SessionListener.on_progress` (mục 1) để hiện phần trăm
 
 ## 5. Acceptance (2 máy thật)
 

@@ -21,8 +21,9 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.ViShare">
+        <!-- Màn hình chính: ghép nối → SAS → gửi/nhận file -->
         <activity
-            android:name=".MainActivity"
+            android:name=".TransferActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.ViShare"
@@ -33,6 +34,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Màn PoC (P1/P2/P3) — truy cập qua nút "PoC", vẫn start được từ adb để test -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="ViShare PoC"
+            android:theme="@style/Theme.ViShare"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- PoC: trigger smoke test qua adb broadcast (shortcut — gỡ trước release) -->
         <!-- Headless transfer MVP: điều khiển bằng adb, không cần UI -->
