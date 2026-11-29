@@ -239,7 +239,7 @@ class TransferRunner private constructor(context: Context) {
     }
 
     /** Gửi file theo Uri (SAF) — tự mở FD nguồn + lấy tên hiển thị; blocking. */
-    fun sendUri(uri: Uri): String? {
+    fun sendUri(uri: Uri): SendResult? {
         val resolver = appContext.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "file"
@@ -248,7 +248,8 @@ class TransferRunner private constructor(context: Context) {
             log("send: không mở được $uri")
             return null
         }
-        return sendFileFd(pfd.detachFd(), name)
+        val size = pfd.statSize
+        return if (sendFileFd(pfd.detachFd(), name) != null) SendResult(name, size) else null
     }
 
     /** Chờ kết quả transfer phía người nhận; `null` nếu lỗi/hết thời gian. */
@@ -416,6 +417,9 @@ data class TargetFd(
     val commit: () -> Unit,
     val discard: () -> Unit,
 )
+
+/** Kết quả gửi — đủ cho UI hiện thông báo hoàn tất. */
+data class SendResult(val name: String, val size: Long)
 
 /** Mở file đích (tạo/truncate) rồi `detachFd` — Rust sở hữu fd, Kotlin không close. */
 internal fun openTargetFd(target: File): Int =

@@ -1,5 +1,8 @@
 package dev.vishare.app.ui
 
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -15,14 +18,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -55,6 +59,9 @@ import com.journeyapps.barcodescanner.ScanOptions
 import dev.vishare.app.transfer.Phase
 import dev.vishare.app.transfer.TransferActions
 import dev.vishare.app.transfer.TransferUiState
+
+/** Chiều rộng tối đa của cột nội dung — tablet/màn rộng giữ chữ dễ đọc, không kéo bẹt. */
+private val CONTENT_MAX_WIDTH = 640.dp
 
 /**
  * Màn transfer — thuần Compose: chỉ render [TransferUiState], không giữ logic
@@ -89,21 +96,30 @@ fun TransferScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = statusLabel(state, strings),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            when (state.phase) {
-                Phase.Idle -> RoleCard(strings, actions)
-                Phase.Hosting -> HostingCard(state, strings, actions)
-                Phase.Joining -> JoiningCard(state, strings, actions)
-                Phase.Connecting -> ConnectingCard(state, strings, actions)
-                Phase.Ready -> ReadyCard(state, strings, actions)
-                Phase.Done -> DoneCard(state, strings, actions)
+            // Responsive: nội dung co giãn theo màn, nhưng không bị kéo bẹt trên tablet.
+            Column(
+                modifier = Modifier
+                    .widthIn(max = CONTENT_MAX_WIDTH)
+                    .fillMaxWidth()
+                    .align(Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = statusLabel(state, strings),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                when (state.phase) {
+                    Phase.Idle -> RoleCard(strings, actions)
+                    Phase.Hosting -> HostingCard(state, strings, actions)
+                    Phase.Joining -> JoiningCard(state, strings, actions)
+                    Phase.Connecting -> ConnectingCard(state, strings, actions)
+                    Phase.Ready -> ReadyCard(state, strings, actions)
+                    Phase.Done -> DoneCard(state, strings, actions)
+                }
+                SettingsCard(settings, strings, actions)
+                LogCard(state, strings)
             }
-            SettingsCard(settings, strings, actions)
-            LogCard(state, strings)
         }
     }
 }
@@ -237,43 +253,68 @@ private fun ReadyCard(state: TransferUiState, strings: Strings, actions: Transfe
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "${strings.sentLabel} ${progress.sent}/${progress.total} B",
+                    "${formatSize(progress.sent)} / ${formatSize(progress.total)}" +
+                        if (progress.speedBytesPerSec > 0) " · ${formatSpeed(progress.speedBytesPerSec)}" else "",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            state.isHost -> {
-                Text(strings.hostWaiting, style = MaterialTheme.typography.bodyMedium)
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            state.busy -> {
-                Text(strings.sendingText, style = MaterialTheme.typography.bodyMedium)
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
+            // Chờ file / đang gửi: chỉ chữ tĩnh — thanh trượt chạy hoài rất khó chịu.
+            state.isHost -> Text(strings.hostWaiting, style = MaterialTheme.typography.bodyMedium)
+            state.busy -> Text(strings.sendingText, style = MaterialTheme.typography.bodyMedium)
             else -> Button(onClick = { picker() }, modifier = Modifier.fillMaxWidth()) { Text(strings.btnPickFile) }
         }
         OutlinedButton(onClick = actions::cancel) { Text(strings.btnEndSession) }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DoneCard(state: TransferUiState, strings: Strings, actions: TransferActions) = Card(modifier = Modifier.fillMaxWidth()) {
     val picker = rememberFilePicker(actions::sendFile)
+    val context = LocalContext.current
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val result = state.result
         Text(strings.doneTitle, style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = if (state.resultOk) state.result.orEmpty() else strings.resultError,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (result == null) {
+            Text(state.error ?: strings.resultError, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Text(
+                text = if (result.savedPath != null) strings.doneSaved else strings.doneSent,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = result.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${formatSize(result.size)} · ${strings.speedLabel}: ${formatSpeed(result.speedBytesPerSec)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Phiên vẫn mở: gửi/nhận tiếp ngay, không cần kết thúc rồi làm lại từ đầu.
             if (state.isHost) {
                 Button(onClick = actions::continueAfterDone) { Text(strings.btnReceiveMore) }
             } else {
                 Button(onClick = { picker() }) { Text(strings.btnSendMore) }
             }
+            if (result?.savedPath != null) {
+                OutlinedButton(onClick = { openDownloads(context) }) { Text(strings.btnOpenFolder) }
+            }
             OutlinedButton(onClick = actions::cancel) { Text(strings.btnEndSession) }
         }
+    }
+}
+
+/** Mở màn Downloads của hệ thống — nơi file nằm trong `Download/ViShare`. */
+private fun openDownloads(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 }
 
@@ -359,12 +400,16 @@ private fun LogCard(state: TransferUiState, strings: Strings) {
 
 /** QR của mã mời — máy B quét bằng camera (zxing) thay dán tay. */
 @Composable
-private fun QrImage(payload: String, sizeDp: Int = 180) {
+private fun QrImage(payload: String) {
     val bitmap = remember(payload) { qrBitmap(payload, 512) }
     Image(
         bitmap = bitmap.asImageBitmap(),
         contentDescription = "QR",
-        modifier = Modifier.size(sizeDp.dp),
+        // QR vuông, co theo bề rộng màn hình nhưng không vượt trần để vẫn quét tốt.
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 320.dp)
+            .aspectRatio(1f),
     )
 }
 

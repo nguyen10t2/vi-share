@@ -11,9 +11,24 @@ enum class Phase { Idle, Hosting, Joining, Connecting, Ready, Done }
 data class IncomingFile(val name: String, val size: Long, val blake3: String)
 
 /** Tiến độ transfer realtime. */
-data class TransferProgress(val filename: String, val sent: Long, val total: Long) {
+data class TransferProgress(
+    val filename: String,
+    val sent: Long,
+    val total: Long,
+    /** Tốc độ tức thời đo được (byte/giây); 0 khi chưa có mốc so sánh. */
+    val speedBytesPerSec: Long = 0,
+) {
     val percent: Int get() = if (total > 0) (sent * 100 / total).toInt().coerceIn(0, 100) else 0
 }
+
+/** Kết quả 1 file đã xong — hiển thị cho người dùng, không nhét digest thô vào UI. */
+data class TransferResult(
+    val name: String,
+    val size: Long,
+    val speedBytesPerSec: Long,
+    /** Đường dẫn thật trên máy này; null khi là bên gửi (file nằm ở máy kia). */
+    val savedPath: String?,
+)
 
 /** Trạng thái màn hình transfer — ViewModel sinh ra, View chỉ render. */
 data class TransferUiState(
@@ -23,8 +38,8 @@ data class TransferUiState(
     val sas: String = "",
     val joinInput: String = "",
     val incoming: IncomingFile? = null,
-    val result: String? = null,
-    val resultOk: Boolean = true,
+    val result: TransferResult? = null,
+    val error: String? = null,
     val busy: Boolean = false,
     val progress: TransferProgress? = null,
     val logs: List<String> = emptyList(),
