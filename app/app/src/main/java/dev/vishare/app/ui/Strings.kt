@@ -1,0 +1,167 @@
+package dev.vishare.app.ui
+
+/**
+ * Chuỗi hiển thị theo ngôn ngữ — chuyển tức thì bằng state (không recreate Activity).
+ *
+ * shortcut: bảng string trong code thay `strings.xml` — resource chỉ đổi được khi
+ * recreate; nâng cấp khi cần xuất file dịch / lint dịch thuật.
+ */
+data class Strings(
+    // Trạng thái
+    val statusReady: String,
+    val statusCreating: String,
+    val statusJoining: String,
+    val statusConnecting: String,
+    val statusSas: String,
+    val statusReadyHost: String,
+    val statusReadyClient: String,
+    val statusDone: String,
+    // Vai trò
+    val roleTitle: String,
+    val roleBody: String,
+    val btnReceive: String,
+    val btnSend: String,
+    // Lời mời
+    val invitePrompt: String,
+    val inviteWaiting: String,
+    val btnUseLan: String,
+    val btnCopy: String,
+    val btnCancel: String,
+    // Tham gia
+    val joinTitle: String,
+    val joinPlaceholder: String,
+    val btnConnect: String,
+    val btnBack: String,
+    val connectingText: String,
+    // SAS
+    val sasTitle: String,
+    val sasHint: String,
+    val sasWaiting: String,
+    val btnMatch: String,
+    val btnMismatch: String,
+    // Ghép nối xong
+    val hostWaiting: String,
+    val sendingText: String,
+    val btnPickFile: String,
+    val btnEndSession: String,
+    // Hoàn tất
+    val doneTitle: String,
+    val btnReceiveMore: String,
+    val btnSendMore: String,
+    val resultError: String,
+    // Dialog file đến
+    val dialogTitle: String,
+    val btnAccept: String,
+    val btnDecline: String,
+    // Khác
+    val logTitle: String,
+    val settingsTitle: String,
+    val themeLabel: String,
+    val themeSystem: String,
+    val themeLight: String,
+    val themeDark: String,
+    val langLabel: String,
+) {
+    companion object {
+        fun of(language: Language): Strings = when (language) {
+            Language.VI -> vi
+            Language.EN -> en
+        }
+
+        val vi = Strings(
+            statusReady = "Sẵn sàng",
+            statusCreating = "Đang tạo phiên…",
+            statusJoining = "Nhập mã mời từ máy nhận",
+            statusConnecting = "Đang kết nối…",
+            statusSas = "Xác nhận mã an toàn",
+            statusReadyHost = "Đã ghép nối — chờ file",
+            statusReadyClient = "Đã ghép nối — sẵn sàng gửi",
+            statusDone = "Hoàn tất",
+            roleTitle = "Chia sẻ file giữa 2 máy",
+            roleBody = "Một máy nhận — một máy gửi. Hai máy sẽ hiện cùng mã an toàn, chỉ ghép nối khi số trùng nhau.",
+            btnReceive = "Nhận file",
+            btnSend = "Gửi file",
+            invitePrompt = "Đưa đoạn mã này cho máy kia:",
+            inviteWaiting = "Đang chờ nhóm Wi-Fi Direct…",
+            btnUseLan = "Dùng mạng Wi-Fi hiện tại",
+            btnCopy = "Sao chép",
+            btnCancel = "Huỷ",
+            joinTitle = "Nhập đoạn mã từ máy nhận",
+            joinPlaceholder = "vishare-pair.v1?...",
+            btnConnect = "Kết nối",
+            btnBack = "Quay lại",
+            connectingText = "Đang bắt tay với máy nhận…",
+            sasTitle = "Mã an toàn",
+            sasHint = "Hai máy phải hiển thị đúng dãy số này. Không khớp → Huỷ ghép nối.",
+            sasWaiting = "Đang chờ máy kia xác nhận…",
+            btnMatch = "Khớp",
+            btnMismatch = "Không khớp",
+            hostWaiting = "Đang chờ file từ máy kia…",
+            sendingText = "Đang gửi…",
+            btnPickFile = "Chọn file để gửi",
+            btnEndSession = "Kết thúc phiên",
+            doneTitle = "Hoàn tất",
+            btnReceiveMore = "Nhận tiếp",
+            btnSendMore = "Gửi file khác",
+            resultError = "Có lỗi — xem nhật ký",
+            dialogTitle = "Máy kia muốn gửi file",
+            btnAccept = "Nhận",
+            btnDecline = "Từ chối",
+            logTitle = "Nhật ký",
+            settingsTitle = "Cài đặt",
+            themeLabel = "Giao diện",
+            themeSystem = "Theo hệ thống",
+            themeLight = "Sáng",
+            themeDark = "Tối",
+            langLabel = "Ngôn ngữ",
+        )
+
+        val en = Strings(
+            statusReady = "Ready",
+            statusCreating = "Creating session…",
+            statusJoining = "Paste the invite from the receiver",
+            statusConnecting = "Connecting…",
+            statusSas = "Verify security code",
+            statusReadyHost = "Paired — waiting for file",
+            statusReadyClient = "Paired — ready to send",
+            statusDone = "Done",
+            roleTitle = "Share files between 2 devices",
+            roleBody = "One device receives — one sends. Both show the same security code; pair only when they match.",
+            btnReceive = "Receive",
+            btnSend = "Send",
+            invitePrompt = "Give this code to the other device:",
+            inviteWaiting = "Waiting for Wi-Fi Direct group…",
+            btnUseLan = "Use current Wi-Fi network",
+            btnCopy = "Copy",
+            btnCancel = "Cancel",
+            joinTitle = "Paste the invite code",
+            joinPlaceholder = "vishare-pair.v1?...",
+            btnConnect = "Connect",
+            btnBack = "Back",
+            connectingText = "Handshaking with the receiver…",
+            sasTitle = "Security code",
+            sasHint = "Both devices must show this exact code. If not — reject the pairing.",
+            sasWaiting = "Waiting for the other device…",
+            btnMatch = "It matches",
+            btnMismatch = "No match",
+            hostWaiting = "Waiting for a file…",
+            sendingText = "Sending…",
+            btnPickFile = "Choose a file",
+            btnEndSession = "End session",
+            doneTitle = "Done",
+            btnReceiveMore = "Receive more",
+            btnSendMore = "Send another",
+            resultError = "Something failed — see log",
+            dialogTitle = "Incoming file",
+            btnAccept = "Accept",
+            btnDecline = "Decline",
+            logTitle = "Log",
+            settingsTitle = "Settings",
+            themeLabel = "Appearance",
+            themeSystem = "System",
+            themeLight = "Light",
+            themeDark = "Dark",
+            langLabel = "Language",
+        )
+    }
+}

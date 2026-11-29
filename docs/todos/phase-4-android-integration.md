@@ -5,10 +5,12 @@
 
 ## UI + Headless transfer MVP — **truyền file 2 máy thật đã chạy xong (2026-11-28)**
 
-UI chính: `TransferActivity` (Material3) — ghép nối bằng mã mời text (copy/dán),
-màn SAS với 2 nút **Khớp / Không khớp**, dialog Nhận/Từ chối file đến, chọn file
-gửi bằng SAF picker (`OpenDocument`), màn hoàn tất (size + BLAKE3).
-Màn PoC cũ (`MainActivity`) giữ sau nút **PoC**.
+UI chính: `TransferActivity` (shell) + `ui/TransferScreen` (thuần Compose) +
+`transfer/TransferViewModel` (MVVM — `StateFlow<TransferUiState>` + `TransferActions`) —
+ghép nối bằng mã mời text (copy/dán), màn SAS với 2 nút **Khớp / Không khớp**, dialog
+Nhận/Từ chối file đến, chọn file gửi bằng SAF picker (`OpenDocument`), màn hoàn tất
+(size + BLAKE3). Theme 3 chế độ (sáng/tối/hệ thống) + ngôn ngữ vi/en — đổi tức thì
+qua `ui/UiSettings`, lưu `SharedPreferences`. Màn PoC cũ (`MainActivity`) giữ sau nút **PoC**.
 
 Luồng headless qua `adb broadcast` (`TransferTriggerReceiver` + `TransferRunner`) vẫn
 giữ để test không cần UI.

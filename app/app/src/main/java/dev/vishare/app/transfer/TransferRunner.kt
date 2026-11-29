@@ -1,7 +1,9 @@
 package dev.vishare.app.transfer
 
 import android.content.Context
+import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.util.Log
 import dev.vishare.app.TestConfig
 import dev.vishare.app.p2p.P2pController
@@ -188,6 +190,19 @@ class TransferRunner private constructor(context: Context) {
     } catch (error: Exception) {
         log("send failed: ${error.javaClass.simpleName}:${error.message}")
         null
+    }
+
+    /** Gửi file theo Uri (SAF) — tự mở FD nguồn + lấy tên hiển thị; blocking. */
+    fun sendUri(uri: Uri): String? {
+        val resolver = appContext.contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "file"
+        val pfd = resolver.openFileDescriptor(uri, "r")
+        if (pfd == null) {
+            log("send: không mở được $uri")
+            return null
+        }
+        return sendFileFd(pfd.detachFd(), name)
     }
 
     /** Chờ kết quả transfer phía người nhận; `null` nếu lỗi/hết thời gian. */

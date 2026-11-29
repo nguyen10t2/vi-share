@@ -92,6 +92,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.kotlinx.coroutines.core)
     // UniFFI Kotlin binding gọi native qua JNA, không phải JNI (dependencies.md §5)
     implementation("net.java.dev.jna:jna:5.12.0@aar")
