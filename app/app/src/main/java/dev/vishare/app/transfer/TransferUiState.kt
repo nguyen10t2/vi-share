@@ -15,6 +15,7 @@ data class TransferUiState(
     val phase: Phase = Phase.Idle,
     val isHost: Boolean = false,
     val invite: String? = null,
+    val credentials: String? = null,
     val sas: String = "",
     val joinInput: String = "",
     val incoming: IncomingFile? = null,
@@ -28,6 +29,7 @@ data class TransferUiState(
 interface TransferActions {
     fun receiveOverP2p()
     fun receiveOverLan()
+    fun showCredentials()
     fun showJoin()
     fun join()
     fun updateJoinInput(value: String)

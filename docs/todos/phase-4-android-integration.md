@@ -64,13 +64,17 @@ chưa test file ≥ 1 GB trên thiết bị.
   - A: `createGroup()` → địa chỉ A từ interface `WifiP2pGroup.getInterface()` (né anonymize)
   - B: `discoverPeers`/`connect` hoặc join-by-credentials (API 29+)
   - Broadcast `WIFI_P2P_CONNECTION_CHANGED_ACTION` với `RECEIVER_NOT_EXPORTED` (API 33+)
-  - Chạy OK trên OPPO PLD110; Xiaomi V2217 bị OEM chặn `createGroup`/`discoverPeers` (trả `failed=0`) → dùng fallback LAN (`LAN_HOST`/`LAN_CLIENT`)
+  - Chạy trên OPPO PLD110; Xiaomi V2217 ban đầu `createGroup`/`discoverPeers` trả `failed=0`.
+    Đã thêm **join-by-credentials** (`WifiP2pConfig.Builder.setNetworkName/setPassphrase`, API 29+)
+    qua action adb `CREDENTIALS` (A) + `JOIN` (B) — B vào nhóm được dù discovery trả 0 peer.
 - [x] Socket handover đúng kết luận P1: `DatagramSocket` bind `(ipP2p, port)` → (nếu có) `network.bindSocket` → `detachFd()` → `Session.hostFromFd(fd, ...)`
 - [x] Permissions runtime (Android 13+: `NEARBY_WIFI_DEVICES`; cũ hơn: `ACCESS_FINE_LOCATION`)
 
 ## 3. Kotlin — lifecycle & file
 
-- [ ] FGS `foregroundServiceType="connectedDevice"` bắt đầu từ user action, kèm `WifiLock` ([`../android-networking.md`](../android-networking.md) §6) — **chưa làm** (cần cho P4 screen-off)
+- [ ] FGS `foregroundServiceType="connectedDevice"` + `WifiLock` — **đã làm** (`TransferForegroundService`:
+  FGS + WifiLock HIGH_PERF + partial wake lock; QUIC keep-alive 10s ở `transport/config.rs`).
+  Chưa đo được P4 trên thiết bị: màn hình OPPO bị khóa + OEM freeze broadcast adb trong lúc test.
 - [x] File I/O: gửi — **SAF picker** (`OpenDocument`) mở FD nguồn → `request_transfer(fd, ...)`; nhận — mở FD đích trong `files/received/` của app (sanitize tên file: basename, chặn `..`, control chars — có unit test `FileNameSanitizeTest`) → `accept_transfer(file_id, fd)`
   - shortcut: đích vẫn trong thư mục app thay Downloads chung của máy — đổi khi cần user thấy file ở app khác
 - [x] FD ownership: sau `detachFd()` Kotlin không close; Rust đóng khi transfer xong

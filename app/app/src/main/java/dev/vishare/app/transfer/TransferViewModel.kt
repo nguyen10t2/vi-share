@@ -42,6 +42,9 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     init {
         runner.onLog = ::appendLog
         runner.onInvitation = { payload -> _state.update { it.copy(phase = Phase.Hosting, invite = payload) } }
+        runner.onCredentials = { ssid, pass ->
+            _state.update { it.copy(credentials = "ssid=$ssid pass=$pass") }
+        }
         runner.onSas = { sas -> _state.update { it.copy(phase = Phase.Sas, sas = sas, busy = false) } }
         runner.onPaired = {
             _state.update { it.copy(phase = Phase.Ready, busy = false) }
@@ -54,6 +57,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         // Runner là singleton dùng chung với adb receiver — chỉ gỡ callback của UI.
         runner.onLog = {}
         runner.onInvitation = {}
+        runner.onCredentials = { _, _ -> }
         runner.onSas = {}
         runner.onPaired = {}
     }
@@ -63,6 +67,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     override fun receiveOverP2p() = startHost(overLan = false)
 
     override fun receiveOverLan() = startHost(overLan = true)
+
+    override fun showCredentials() = runner.requestCredentials()
 
     override fun showJoin() {
         _state.update { it.copy(phase = Phase.Joining, isHost = false) }

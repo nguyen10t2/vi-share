@@ -24,6 +24,24 @@ class TransferTriggerReceiver : BroadcastReceiver() {
                 if (intent.action == ACTION_LAN_CLIENT) runner.clientLan(payload) else runner.client(payload)
             }
             ACTION_RESET -> runner.reset()
+            ACTION_CREDENTIALS -> runner.requestCredentials()
+            ACTION_JOIN -> {
+                val decode: (String?) -> String? = { raw ->
+                    raw?.let {
+                        runCatching { String(Base64.decode(it, Base64.DEFAULT)) }.getOrDefault(it)
+                    }
+                }
+                val ssid = decode(intent.getStringExtra("ssid_b64") ?: intent.getStringExtra("ssid"))
+                val pass = decode(intent.getStringExtra("pass_b64") ?: intent.getStringExtra("pass"))
+                if (ssid.isNullOrEmpty() || pass.isNullOrEmpty()) {
+                    Log.i(TAG, "JOIN: missing 'ssid'/'pass'")
+                    return
+                }
+                val payload = intent.getStringExtra(EXTRA_PAYLOAD_B64)?.let {
+                    String(Base64.decode(it, Base64.DEFAULT))
+                } ?: intent.getStringExtra(EXTRA_PAYLOAD)
+                runner.joinByCredentials(ssid, pass, payload)
+            }
             ACTION_CONFIRM -> runner.confirm()
             ACTION_STOP -> runner.stop()
             else -> Log.i(TAG, "unknown action=${intent.action}")
@@ -37,6 +55,8 @@ class TransferTriggerReceiver : BroadcastReceiver() {
         const val ACTION_LAN_CLIENT = "dev.vishare.app.transfer.LAN_CLIENT"
         const val ACTION_CLIENT = "dev.vishare.app.transfer.CLIENT"
         const val ACTION_RESET = "dev.vishare.app.transfer.RESET"
+        const val ACTION_CREDENTIALS = "dev.vishare.app.transfer.CREDENTIALS"
+        const val ACTION_JOIN = "dev.vishare.app.transfer.JOIN"
         const val ACTION_CONFIRM = "dev.vishare.app.transfer.CONFIRM"
         const val ACTION_STOP = "dev.vishare.app.transfer.STOP"
         const val EXTRA_PAYLOAD = "payload"

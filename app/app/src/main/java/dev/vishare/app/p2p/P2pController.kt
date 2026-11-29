@@ -114,6 +114,33 @@ class P2pController(
         })
     }
 
+    /** B join thẳng vào group đã biết SSID/passphrase (API 29+) — dự phòng khi discovery OEM chặn. */
+    fun joinByCredentials(ssid: String, passphrase: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return log("joinByCredentials: cần Android 10+")
+        }
+        val config = WifiP2pConfig.Builder()
+            .setNetworkName(ssid)
+            .setPassphrase(passphrase)
+            .build()
+        manager.connect(channel, config, listener("joinByCredentials"))
+        manager.requestConnectionInfo(channel) { info ->
+            log("Connection (join): formed=${info.groupFormed}, GO=${info.isGroupOwner}," +
+                " address=${info.groupOwnerAddress?.hostAddress}")
+            if (info.groupFormed) {
+                refreshP2pAddress(info)
+                onConnected?.invoke()
+            }
+        }
+    }
+
+    /** A: trả SSID/passphrase group hiện tại để máy B join-by-credentials. */
+    fun requestGroupCredentials(onResult: (String, String) -> Unit) {
+        manager.requestGroupInfo(channel) { group ->
+            onResult(group.networkName, group.passphrase)
+        }
+    }
+
     /** `Network` object ứng với interface P2P — kết luận P1: thường không tồn tại. */
     fun findP2pNetwork(): Network? {
         val cm = connectivityManager()

@@ -149,6 +149,9 @@ private fun HostingCard(state: TransferUiState, strings: Strings, actions: Trans
                 Button(onClick = { clipboard.setText(AnnotatedString(payload)) }) { Text(strings.btnCopy) }
                 OutlinedButton(onClick = actions::cancel) { Text(strings.btnCancel) }
             }
+            // shortcut: credential P2P cho máy kia join-by-credentials — gỡ cùng màn PoC ở v0.1.0
+            OutlinedButton(onClick = actions::showCredentials) { Text("P2P info") }
+            state.credentials?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
         }
     }
 }

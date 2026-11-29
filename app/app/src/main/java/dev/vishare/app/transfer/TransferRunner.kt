@@ -37,6 +37,7 @@ class TransferRunner private constructor(context: Context) {
     /** Bổ sung cho UI: luôn luôn có logcat, [onLog] là kênh thêm cho màn hình. */
     var onLog: (String) -> Unit = {}
     var onInvitation: (String) -> Unit = {}
+    var onCredentials: (String, String) -> Unit = { _, _ -> }
     var onSas: (String) -> Unit = {}
     var onPaired: () -> Unit = {}
 
@@ -88,11 +89,33 @@ class TransferRunner private constructor(context: Context) {
         p2p.createGroup()
     }
 
+    /** A: lấy SSID/passphrase group để máy B join-by-credentials. */
+    fun requestCredentials() {
+        p2p.requestGroupCredentials { ssid, pass ->
+            log("GROUP_CREDENTIALS ssid=$ssid pass=$pass")
+            onCredentials(ssid, pass)
+        }
+    }
+
+    /** B: join group của A theo SSID/passphrase; sau khi formed sẽ tự clientSession(). */
+    fun joinByCredentials(ssid: String, passphrase: String, payload: String? = null) {
+        session?.closeSession()
+        session = null
+        started.set(false)
+        role = ROLE_CLIENT
+        pendingPayload = payload
+        p2p.joinByCredentials(ssid, passphrase)
+    }
+
     /** A qua Wi-Fi LAN hiện hữu — fallback khi OEM chặn P2P (đã gặp trên Xiaomi V2217). */
     fun hostLan() = executor.execute {
         val address = NetworkInterface.getByName("wlan0")?.inetAddresses?.toList()
             ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.hostAddress
         if (address.isNullOrEmpty()) return@execute log("LAN HOST: no wlan0 address")
+        // P2P callback có thể đã chiếm started — LAN là fallback, chiếm lại.
+        session?.closeSession()
+        session = null
+        started.set(false)
         if (!started.compareAndSet(false, true)) return@execute
         role = ROLE_HOST
         forcedAddress = address
@@ -227,11 +250,13 @@ class TransferRunner private constructor(context: Context) {
         val address = forcedAddress ?: p2p.localP2pAddress?.hostAddress
         if (address.isNullOrEmpty()) return log("HOST: no p2p address yet")
         val socket = try {
-            FdHandover.serverSocket(address, TestConfig.UDP_PORT)
+            // Port LAN cố định khác P2P — QR mang đúng port này.
+            val port = if (forcedAddress == null) TestConfig.UDP_PORT else TestConfig.UDP_PORT + 1
+            FdHandover.serverSocket(address, port)
         } catch (error: Exception) {
             return log("HOST: bind failed: ${error.javaClass.simpleName}:${error.message}")
         }
-        log("HOST: socket bound $address:${TestConfig.UDP_PORT}")
+        log("HOST: socket bound $address:${socket.localPort}")
         log("HOST: ${FdHandover.tryBindP2pNetwork(p2p.findP2pNetwork(), socket)}")
         val fd = FdHandover.detach(socket).fd
         try {
