@@ -65,6 +65,7 @@ fun TransferScreen(
         topBar = {
             TopAppBar(
                 title = { Text("ViShare") },
+                // shortcut: nút + màn PoC là công cụ dev — xóa khi hoàn thành v0.1.0
                 actions = { TextButton(onClick = onOpenPoc) { Text("PoC") } },
             )
         },

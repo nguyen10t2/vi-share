@@ -10,7 +10,8 @@ UI chính: `TransferActivity` (shell) + `ui/TransferScreen` (thuần Compose) +
 ghép nối bằng mã mời text (copy/dán), màn SAS với 2 nút **Khớp / Không khớp**, dialog
 Nhận/Từ chối file đến, chọn file gửi bằng SAF picker (`OpenDocument`), màn hoàn tất
 (size + BLAKE3). Theme 3 chế độ (sáng/tối/hệ thống) + ngôn ngữ vi/en — đổi tức thì
-qua `ui/UiSettings`, lưu `SharedPreferences`. Màn PoC cũ (`MainActivity`) giữ sau nút **PoC**.
+qua `ui/UiSettings`, lưu `SharedPreferences`. Màn PoC cũ (`MainActivity`) giữ sau nút **PoC** —
+**ghi nhớ: xóa nút + màn PoC khi hoàn thành v0.1.0** (chỉ giữ cho dev tới lúc đó).
 
 Luồng headless qua `adb broadcast` (`TransferTriggerReceiver` + `TransferRunner`) vẫn
 giữ để test không cần UI.
