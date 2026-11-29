@@ -8,22 +8,21 @@ import dev.vishare.app.ui.Language
 import dev.vishare.app.ui.SettingsStore
 import dev.vishare.app.ui.ThemeMode
 import dev.vishare.app.ui.UiSettings
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.vishare_ffi.RejectReasonFfi
+import uniffi.vishare_ffi.SessionState
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * MVVM logic cho màn transfer: giữ state, gọi [TransferRunner], không đụng Compose.
- *
- * View ([dev.vishare.app.ui.TransferScreen]) chỉ render [TransferUiState] và
- * gửi thao tác qua [TransferActions].
+ * MVVM logic cho màn transfer: mirror state từ [TransferRunner.snapshot] (1 luồng poll),
+ * View ([dev.vishare.app.ui.TransferScreen]) chỉ render + gửi thao tác qua [TransferActions].
  */
 class TransferViewModel(application: Application) : AndroidViewModel(application), TransferActions {
 
@@ -36,21 +35,17 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     private val _uiSettings = MutableStateFlow(store.load())
     val uiSettings: StateFlow<UiSettings> = _uiSettings.asStateFlow()
 
-    /** Quyết định Nhận/Từ chối cho dialog file đến — receive loop chờ giá trị này. */
-    private var decision: CompletableDeferred<Boolean>? = null
-    private var progressJob: kotlinx.coroutines.Job? = null
+    private var pollJob: Job? = null
+    private val accepting = ConcurrentHashMap.newKeySet<ULong>()
+    private val pendingTargets = ConcurrentHashMap<ULong, TargetFd>()
 
     init {
         runner.onLog = ::appendLog
         runner.onInvitation = { payload -> _state.update { it.copy(phase = Phase.Hosting, invite = payload) } }
-        runner.onCredentials = { ssid, pass ->
-            _state.update { it.copy(credentials = "ssid=$ssid pass=$pass") }
-        }
-        runner.onSas = { sas -> _state.update { it.copy(phase = Phase.Sas, sas = sas, busy = false) } }
+        runner.onSas = { sas -> _state.update { it.copy(sas = sas) } }
         runner.onPaired = {
             _state.update { it.copy(phase = Phase.Ready, busy = false) }
-            startProgressPolling()
-            if (_state.value.isHost) startReceiveLoop()
+            startSnapshotPolling()
         }
         runner.start()
     }
@@ -59,7 +54,6 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         // Runner là singleton dùng chung với adb receiver — chỉ gỡ callback của UI.
         runner.onLog = {}
         runner.onInvitation = {}
-        runner.onCredentials = { _, _ -> }
         runner.onSas = {}
         runner.onPaired = {}
     }
@@ -70,8 +64,6 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     override fun receiveOverLan() = startHost(overLan = true)
 
-    override fun showCredentials() = runner.requestCredentials()
-
     override fun showJoin() {
         _state.update { it.copy(phase = Phase.Joining, isHost = false) }
     }
@@ -80,35 +72,28 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         val payload = _state.value.joinInput.trim()
         if (payload.isEmpty()) return
         _state.update { it.copy(phase = Phase.Connecting, isHost = false, busy = true, result = null) }
-        TransferForegroundService.start(getApplication())
-        // shortcut: addr 192.168.49.x = subnet P2P của Android → phải vào nhóm trước.
-        if (payload.contains("addr=192.168.49.")) runner.client(payload) else runner.clientLan(payload)
+        // Mã mời tự chứa thông tin group P2P — runner tự join rồi kết nối.
+        runner.client(payload)
     }
 
     override fun updateJoinInput(value: String) {
         _state.update { it.copy(joinInput = value) }
     }
 
-    override fun confirmPairing() {
-        _state.update { it.copy(busy = true) }
-        viewModelScope.launch(Dispatchers.IO) { runner.confirmPairing() }
-    }
-
-    override fun rejectPairing() {
-        runner.reject()
-        _state.update { it.copy(phase = Phase.Idle, busy = false) }
-    }
-
     override fun cancel() {
+        pollJob?.cancel()
+        pollJob = null
+        // Phiên bị huỷ giữa lúc nhận: xoá file dở (MediaStore row còn IS_PENDING sẽ vô hình).
+        pendingTargets.values.forEach { runCatching(it::discard) }
+        pendingTargets.clear()
+        accepting.clear()
         runner.reset()
-        progressJob?.cancel()
-        progressJob = null
         TransferForegroundService.stop(getApplication())
         _state.update { TransferUiState(logs = it.logs) }
     }
 
     override fun sendFile(uri: Uri) {
-        _state.update { it.copy(busy = true) }
+        _state.update { it.copy(busy = true, progress = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val sent = runner.sendUri(uri)
             _state.update {
@@ -117,17 +102,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    override fun acceptIncoming() {
-        decision?.complete(true)
-    }
-
-    override fun declineIncoming() {
-        decision?.complete(false)
-    }
-
     override fun continueAfterDone() {
         _state.update { it.copy(phase = Phase.Ready, result = null) }
-        if (_state.value.isHost) startReceiveLoop()
     }
 
     override fun setThemeMode(mode: ThemeMode) = saveSettings(_uiSettings.value.copy(themeMode = mode))
@@ -138,7 +114,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     private fun startHost(overLan: Boolean) {
         _state.update {
-            it.copy(phase = Phase.Hosting, isHost = true, invite = null, result = null)
+            it.copy(phase = Phase.Hosting, isHost = true, invite = null, result = null, progress = null)
         }
         TransferForegroundService.start(getApplication())
         if (overLan) runner.hostLan() else runner.host()
@@ -153,63 +129,67 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(logs = (it.logs + message).takeLast(LOG_CAP)) }
     }
 
-    /** Poll progress Rust mỗi 300ms — thay spinner bằng tên file + % trên cả 2 máy. */
-    private fun startProgressPolling() {
-        progressJob?.cancel()
-        progressJob = viewModelScope.launch(Dispatchers.IO) {
+    /** Một luồng poll duy nhất: snapshot() trả phase + SAS + progress + file đến + kết quả. */
+    private fun startSnapshotPolling() {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
-                val progress = runner.progress()
-                if (progress != null && progress.total > 0) {
-                    _state.update { it.copy(progress = progress) }
-                }
-                kotlinx.coroutines.delay(PROGRESS_INTERVAL_MS)
+                runner.snapshot()?.let(::applySnapshot)
+                delay(POLL_INTERVAL_MS)
             }
         }
     }
 
-    /** Vòng chờ file đến (máy nhận) — mỗi lần 1 file, bấm "Nhận tiếp" để chờ tiếp. */
-    private fun startReceiveLoop() {
+    private fun applySnapshot(snap: SessionState) {
+        val incoming = snap.incoming
+        // Tự động nhận: phiên đã được người dùng mở + đối phương quét QR tại chỗ, nên
+        // hỏi lại từng file chỉ làm chậm. Người dùng vẫn dừng được bằng "Kết thúc".
+        if (incoming != null && accepting.add(incoming.fileId)) {
+            appendLog("tự động nhận: ${incoming.filename} (${incoming.size} B)")
+            accept(incoming.fileId, incoming.filename)
+        }
+        // Lỗi transfer (Rust drain 1 lần) — không hiện thì UI kẹt ở thanh tiến độ.
+        snap.error?.let { error ->
+            pendingTargets.keys.toList().forEach { pendingTargets.remove(it)?.discard() }
+            appendLog("lỗi transfer: $error")
+            _state.update { it.copy(phase = Phase.Done, result = error, resultOk = false, progress = null) }
+            return
+        }
+        val done = snap.completed.lastOrNull()
+        val resultText = done?.let { d ->
+            pendingTargets.remove(d.fileId)?.let { target ->
+                target.commit()
+                "${target.path()}\nsize=${d.size}\nblake3=${d.blake3.take(16)}…"
+            } ?: d.filename
+        }
+        _state.update { s ->
+            s.copy(
+                sas = snap.sas.ifEmpty { s.sas },
+                progress = snap.progress
+                    ?.takeIf { it.total > 0u }
+                    ?.let { TransferProgress(it.filename, it.sent.toLong(), it.total.toLong()) },
+                incoming = incoming?.let { IncomingFile(it.filename, it.size.toLong(), it.blake3) },
+                result = resultText ?: s.result,
+                resultOk = if (done != null) true else s.resultOk,
+                phase = if (done != null) Phase.Done else s.phase,
+            )
+        }
+    }
+
+    /** Mở file đích rồi bàn fd cho Rust; [pendingTargets] chốt/xoá khi xong hoặc huỷ. */
+    private fun accept(fileId: ULong, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                val request = try {
-                    runner.awaitRequest(REQUEST_TIMEOUT_SEC) ?: continue
-                } catch (error: Exception) {
-                    appendLog("nhận: ${error.javaClass.simpleName}:${error.message}")
-                    break
-                }
-                val answer = CompletableDeferred<Boolean>()
-                decision = answer
-                _state.update {
-                    it.copy(incoming = IncomingFile(request.filename, request.size.toLong(), request.blake3))
-                }
-                val accept = withTimeoutOrNull(DECISION_TIMEOUT_MS) { answer.await() } ?: false
-                _state.update { it.copy(incoming = null) }
-                if (!accept) {
-                    runner.rejectRequest(request.fileId, RejectReasonFfi.DECLINED)
-                    continue
-                }
-                val target = runner.receiveTarget(request.filename)
-                runner.acceptRequest(request.fileId, openTargetFd(target))
-                val done = runner.waitResult(RESULT_TIMEOUT_SEC)
-                _state.update {
-                    it.copy(
-                        phase = Phase.Done,
-                        result = done?.let { d ->
-                            "${d.filename}\nsize=${d.size}\nblake3=${d.blake3.take(16)}…"
-                        },
-                        resultOk = done != null,
-                    )
-                }
-                return@launch
+            val target = runner.prepareTarget(name)
+            pendingTargets[fileId] = target
+            if (!runner.acceptRequest(fileId, target.fd)) {
+                pendingTargets.remove(fileId)?.discard()
+                appendLog("nhận thất bại: $name")
             }
         }
     }
 
     private companion object {
         const val LOG_CAP = 200
-        const val REQUEST_TIMEOUT_SEC = 60L
-        const val RESULT_TIMEOUT_SEC = 300L
-        const val DECISION_TIMEOUT_MS = 60_000L
-        const val PROGRESS_INTERVAL_MS = 300L
+        const val POLL_INTERVAL_MS = 300L
     }
 }

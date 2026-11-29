@@ -12,7 +12,7 @@
 |---|---|---|
 | **TLS encryption** | Dữ liệu trên đường truyền có bị nghe/sửa không? | TLS 1.3 trong QUIC (Rustls) — mã hóa + toàn vẹn record, forward secrecy |
 | **Peer authentication** | Đầu kia có đúng là thiết bị mình nghĩ không? | (a) Máy: fingerprint SHA-256(cert ephemeral) ghim từ QR · (b) Người: SAS từ TLS Exporter, so sánh hai chiều |
-| **User authorization** | Người dùng có **đồng ý** truyền file không? | Bước xác nhận SAS + nút Khớp/Có, TRANSFER_ACCEPT phải do người bấm |
+| **User authorization** | Người dùng có **đồng ý** truyền file không? | Phiên do người dùng mở (bấm Nhận/Gửi) + **QR chỉ hiện trên máy A**; trong phiên đã pin, file được nhận tự động vào `Download/ViShare/` (xem §6 mục 1) |
 | **File integrity** | File nhận có nguyên vẹn như file gửi không? | BLAKE3-256 digest trong FILE_COMPLETE (và FILE_METADATA), verify phía nhận |
 
 **[Fact]** TLS 1.3 cung cấp encryption + integrity kênh; **không** cung cấp user authorization. ViShare **không** triển khai E2EE application-layer — mọi bảo mật dữ liệu nằm ở TLS.
@@ -22,8 +22,8 @@
 ## 2. Security Assumptions
 
 1. **[Assumption]** Hai máy tham gia là trung thực ở mức OS: không root, không malware đọc RAM/process của app.
-2. **[Assumption]** Kênh quang học (màn hình hiển thị QR, mắt người so SAS) là trung thực — attacker không giả mạo được màn hình của người đối diện.
-3. **[Assumption]** Người dùng thực hiện bước so SAS (có UI bắt buộc, không cho bỏ qua trong MVP).
+2. **[Assumption]** Kênh quang học (màn hình hiển thị QR) là trung thực — attacker không giả mạo được màn hình của người đối diện.
+3. **[Assumption]** Từ v0.1, SAS **hiển thị để đối chiếu bằng mắt nhưng không bắt bấm** (Rust tự xác nhận). Bảo vệ máy-máy còn nguyên (pin fingerprint từ QR); bảo vệ người-người chỉ còn ở mức "nhìn thấy số khác thì bấm Kết thúc phiên" — xem §6 mục 1.
 4. **[Assumption]** Mạng vật lý (Wi-Fi Direct group) có thể bị attacker trong tầm phát tham gia/tấn công — đây là threat model chính.
 5. **[Fact]** TLS 1.3 + Rustls + Quinn được cộng đồng kiểm toán rộng rãi; ViShare không sửa đổi crypto primitives.
 6. **[Assumption]** Thời gian session: identity ephemeral sống vài phút — window tấn công nhỏ, nhưng không vì thế mà bỏ qua timeout.
@@ -82,7 +82,7 @@ Giống T1 bước 1. Thêm:
 **Kịch bản:** thiết bị trong group quét được IP của A, kết nối mà không có QR.
 
 - Không có `nonce` trong HELLO → A đóng connection (không lộ gì).
-- Nếu attacker có cả QR (xem T5) → vẫn phải qua SAS với người dùng A; A thấy "1234 5678" nhưng người B thật hiển thị số khác/không có → Không khớp → hủy session.
+- Nếu attacker có cả QR (xem T5) → vẫn phải qua SAS; A thấy "1234 5678" còn máy B thật hiển thị số khác/không có → người dùng bấm Kết thúc phiên (không còn bước chặn tự động).
 - **[Recommendation]** UI của A khi có kết nối đến: chỉ hiện "Thiết bị X muốn ghép nối — mã: 1234 5678", không hiện nội dung file nào trước khi paired.
 
 ### T5 — QR invitation leakage
@@ -153,7 +153,14 @@ TLS 1.3 mã hóa toàn bộ payload (kể cả metadata file — nằm trên con
 
 ## 6. Residual Risks (giới hạn còn tồn tại)
 
-1. **Yếu tố con người ở SAS** — người dùng bấm Khớp mà không so sánh thật → mọi bảo vệ peer-authentication mất tác dụng. Giảm thiểu bằng UI bắt buộc + cảnh báo, không loại bỏ được.
+1. **SAS không còn chặn luồng (quyết định UX v0.1)** — trước đây hai bên phải bấm Khớp; nay
+   `accept()`/`connect()` tự xác nhận và file đến được nhận tự động. Hệ quả: người dùng chỉ
+   phát hiện MITM *sau khi* đã nhận file, qua việc SAS hai máy khác nhau.
+   - Vẫn còn: pin fingerprint SHA-256 từ QR (kẻ không thấy QR không bắt tay được), session
+     ephemeral ngắn, file chỉ ghi vào `Download/ViShare/`, không tự mở/chạy file.
+   - Đã mất: bước "đồng ý từng file" và "đồng ý ghép nối" do người bấm.
+   - Nếu cần mô hình chặt hơn: bật lại dialog xác nhận trước `accept_transfer` (hook đã có
+     trong `TransferViewModel.accept`), hoặc thêm "chỉ nhận từ thiết bị đã tin cậy" ở v0.2.
 2. **[Assumption]** Attacker can thiệp kênh quang học (giả màn hình A với B) → ngoài phạm vi.
 3. **DoS ở tầng Wi-Fi Direct** (chiếm channel, flood) → không chống trong MVP.
 4. **Máy đã bị compromise (root/malware)** → đọc được RAM, file, mọi secret. Ngoài phạm vi.

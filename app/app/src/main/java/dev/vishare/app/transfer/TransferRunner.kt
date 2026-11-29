@@ -1,8 +1,12 @@
 package dev.vishare.app.transfer
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import dev.vishare.app.TestConfig
@@ -12,21 +16,24 @@ import uniffi.vishare_ffi.CompletedInfo
 import uniffi.vishare_ffi.IncomingInfo
 import uniffi.vishare_ffi.RejectReasonFfi
 import uniffi.vishare_ffi.Session
+import uniffi.vishare_ffi.SessionState
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Engine truyền file giữa 2 máy: mã mời (QR payload) → QUIC → SAS → Paired → transfer theo FD.
+ * Engine truyền file giữa 2 máy: mã mời (QR payload) → QUIC → SAS ngầm → Paired → transfer FD.
  *
- * Dùng được cả headless (adb broadcast qua [TransferTriggerReceiver]: [confirm] tự
- * gửi file mẫu / tự nhận) lẫn UI ([confirmPairing] + các hàm blocking [awaitRequest],
- * [sendFileFd], [waitResult] — gọi từ thread nền).
+ * Luồng production: A [host] → hiện QR; B [client] tự join group + kết nối + xác nhận
+ * SAS ngầm (Rust lo) → chọn file → [sendUri]; A nhận vào `Download/ViShare` qua
+ * [prepareTarget] + [acceptRequest]. UI điều khiển bằng [snapshot] (1 lần gọi/state).
  *
- * shortcut: QR image + quét mã chưa có (cần thư viện ngoài, thêm khi có thiết bị
- * để test) — UI trao mã mời dạng text.
+ * shortcut: file nhận vào `Download/ViShare` (public, dễ tìm) — đổi sang SAF tree do
+ * người dùng chọn nếu cần tuỳ biến thư mục.
  */
 class TransferRunner private constructor(context: Context) {
     init {
@@ -37,7 +44,6 @@ class TransferRunner private constructor(context: Context) {
     /** Bổ sung cho UI: luôn luôn có logcat, [onLog] là kênh thêm cho màn hình. */
     var onLog: (String) -> Unit = {}
     var onInvitation: (String) -> Unit = {}
-    var onCredentials: (String, String) -> Unit = { _, _ -> }
     var onSas: (String) -> Unit = {}
     var onPaired: () -> Unit = {}
 
@@ -45,18 +51,35 @@ class TransferRunner private constructor(context: Context) {
     private val started = AtomicBoolean(false)
     private val registered = AtomicBoolean(false)
     private val p2p = P2pController(context.applicationContext, ::log).also {
-        it.onGroupFormed = { if (started.compareAndSet(false, true)) executor.execute { hostSession() } }
-        it.onConnected = { if (started.compareAndSet(false, true)) executor.execute { clientSession() } }
+        it.onGroupFormed = {
+            if (started.compareAndSet(false, true)) {
+                val ready = CountDownLatch(1)
+                it.requestGroupCredentials { ssid, pass ->
+                    groupCredentials = ssid to pass
+                    ready.countDown()
+                }
+                executor.execute {
+                    runCatching { ready.await(CREDENTIALS_WAIT_SEC, TimeUnit.SECONDS) }
+                    hostSession()
+                }
+            }
+        }
+        it.onConnected = {
+            // Chỉ máy B mới "kết nối tới GO"; máy A nhận nhóm ở onGroupFormed.
+            if (role == ROLE_CLIENT && started.compareAndSet(false, true)) {
+                executor.execute { connectSession() }
+            }
+        }
     }
 
     @Volatile private var session: Session? = null
-    @Volatile private var pendingPayload: String? = null
     @Volatile private var role: String? = null
     @Volatile private var forcedAddress: String? = null
     @Volatile private var forcedSendName: String? = null
+    @Volatile private var groupCredentials: Pair<String, String>? = null
+    @Volatile private var autoTransferRequested = false
 
-    /** Chọn tên file nằm trong external files dir để luồng headless gửi (test file lớn). */
-    fun setSendFileName(name: String?) { forcedSendName = name }
+    private val appContext = context.applicationContext
 
     private fun log(message: String) {
         Log.i(TAG, message)
@@ -84,31 +107,12 @@ class TransferRunner private constructor(context: Context) {
         if (registered.compareAndSet(true, false)) p2p.unregister()
     }
 
-    /** A: tạo nhóm Wi-Fi Direct, host Session trên interface p2p. */
+    /** A: tạo nhóm Wi-Fi Direct, host Session — QR mời chứa cả thông tin group. */
     fun host() {
-        session?.closeSession()
-        session = null
-        started.set(false)
+        closeSession()
         role = ROLE_HOST
+        p2p.requestGroupCredentials { ssid, pass -> groupCredentials = ssid to pass }
         p2p.createGroup()
-    }
-
-    /** A: lấy SSID/passphrase group để máy B join-by-credentials. */
-    fun requestCredentials() {
-        p2p.requestGroupCredentials { ssid, pass ->
-            log("GROUP_CREDENTIALS ssid=$ssid pass=$pass")
-            onCredentials(ssid, pass)
-        }
-    }
-
-    /** B: join group của A theo SSID/passphrase; sau khi formed sẽ tự clientSession(). */
-    fun joinByCredentials(ssid: String, passphrase: String, payload: String? = null) {
-        session?.closeSession()
-        session = null
-        started.set(false)
-        role = ROLE_CLIENT
-        pendingPayload = payload
-        p2p.joinByCredentials(ssid, passphrase)
     }
 
     /** A qua Wi-Fi LAN hiện hữu — fallback khi OEM chặn P2P (đã gặp trên Xiaomi V2217). */
@@ -116,81 +120,87 @@ class TransferRunner private constructor(context: Context) {
         val address = NetworkInterface.getByName("wlan0")?.inetAddresses?.toList()
             ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.hostAddress
         if (address.isNullOrEmpty()) return@execute log("LAN HOST: no wlan0 address")
-        // P2P callback có thể đã chiếm started — LAN là fallback, chiếm lại.
-        session?.closeSession()
-        session = null
-        started.set(false)
-        if (!started.compareAndSet(false, true)) return@execute
-        role = ROLE_HOST
         forcedAddress = address
         log("LAN HOST: using $address")
         hostSession()
     }
 
-    /** B: nhớ mã mời rồi quét/kết nối vào nhóm P2P của A. */
+    /** B: tham gia phiên theo mã mời — tự join group P2P (nếu có trong QR) rồi kết nối. */
     fun client(payload: String) {
-        session?.closeSession()
-        session = null
-        started.set(false)
+        closeSession()
         role = ROLE_CLIENT
-        pendingPayload = payload
-        p2p.discoverPeers()
-    }
-
-    /** B kết nối thẳng theo địa chỉ trong mã mời (2 máy cùng mạng Wi-Fi). */
-    fun clientLan(payload: String) {
-        session?.closeSession()
-        started.set(false)
-        role = ROLE_CLIENT
-        pendingPayload = payload
-        if (started.compareAndSet(false, true)) executor.execute { clientSession() }
-    }
-
-    /** Luồng headless (adb): ghép nối rồi tự gửi file mẫu / tự nhận vào thư mục app. */
-    fun confirm() = executor.execute {
-        if (!confirmPairing()) return@execute
-        if (role == ROLE_HOST) autoReceive() else autoSend()
-    }
-
-    /** Ghép nối SAS → Paired. Blocking — gọi từ thread nền. */
-    fun confirmPairing(): Boolean {
-        val active = session ?: run {
-            log("CONFIRM: no active session")
-            return false
-        }
-        return try {
-            log("SAS=${active.sas()} state=${active.state()}")
-            active.confirm(CONFIRM_TIMEOUT_SEC)
-            log("Paired: state=${active.state()}")
-            onPaired()
-            true
+        val active = try {
+            Session.client(payload, DEVICE_NAME)
         } catch (error: Exception) {
-            log("CONFIRM failed: ${error.javaClass.simpleName}:${error.message}")
-            false
+            return log("CLIENT failed: ${error.javaClass.simpleName}:${error.message}")
+        }
+        session = active
+        val network = active.inviteNetwork()
+        val ssid = network?.groupSsid
+        val pass = network?.groupPassphrase
+        if (!ssid.isNullOrEmpty() && !pass.isNullOrEmpty()) {
+            log("invite: join group $ssid")
+            started.set(false)
+            p2p.joinByCredentials(ssid, pass) // formed → onConnected → connectSession
+        } else {
+            started.set(true)
+            executor.execute { connectSession() }
         }
     }
 
-    /** Người dùng bấm "Không khớp" — hủy ghép nối, đóng connection. */
-    fun reject() {
-        val active = session ?: return
-        session = null
-        started.set(false)
-        executor.execute {
-            runCatching { active.reject() }.onFailure { log("reject: ${it.javaClass.simpleName}:${it.message}") }
-            log("đã hủy ghép nối")
-        }
-    }
+    /** B kết nối thẳng theo địa chỉ trong mã mời — alias của [client] (mã mời đã
+     *  tự chứa thông tin group, không cần phân biệt). */
+    fun clientLan(payload: String) = client(payload)
 
-    // ── Thao tác transfer (blocking — UI gọi từ thread nền) ──────────────────
-
-    /** Tiến độ transfer realtime (tên file + byte đã gửi/nhận). */
-    fun progress(): TransferProgress? = try {
-        session?.progress()?.let {
-            TransferProgress(it.filename, it.sent.toLong(), it.total.toLong())
-        }
+    /** Toàn bộ trạng thái UI trong 1 lần gọi — UI chỉ poll cái này. */
+    fun snapshot(): SessionState? = try {
+        session?.snapshot()
     } catch (error: Exception) {
+        log("snapshot: ${error.javaClass.simpleName}:${error.message}")
         null
     }
+
+    /** File đích trong `Download/ViShare` (dễ tìm) — fd bàn giao cho Rust, [TargetFd.commit]
+     *  gọi khi transfer xong (clear `IS_PENDING` trên Android 10+).
+     *  shortcut: app bị kill giữa chừng thì row `IS_PENDING` còn lại do MediaStore tự dọn
+     *  (hệ thống xoá pending item sau ~7 ngày); huỷ bình thường đã xoá ngay ở [TargetFd.discard]. */
+    fun prepareTarget(rawName: String): TargetFd {
+        val name = sanitizeFileName(rawName)
+        val resolver = appContext.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DEST_DIR")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)) {
+                "MediaStore insert thất bại"
+            }
+            val fd = requireNotNull(resolver.openFileDescriptor(uri, "w")).detachFd()
+            return TargetFd(
+                fd = fd,
+                // MediaStore tự đổi tên khi trùng ("big (2).bin") và chỉ chốt tên sau khi
+                // clear IS_PENDING → đọc lúc commit, không lúc insert.
+                path = { "$DEST_DIR/${displayName(resolver, uri) ?: name}" },
+                commit = {
+                    resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                },
+                discard = { resolver.delete(uri, null, null) },
+            )
+        }
+        // API 26–28: ghi thẳng vào Download/ViShare (cần WRITE_EXTERNAL_STORAGE).
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DEST_DIR)
+            .also { it.mkdirs() }
+        val file = File(dir, name)
+        return TargetFd(openTargetFd(file), path = { file.absolutePath }, commit = {}, discard = { file.delete() })
+    }
+
+    private fun displayName(resolver: android.content.ContentResolver, uri: Uri): String? =
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+
+    // ── Thao tác transfer (blocking — UI gọi từ thread nền) ──────────────────
 
     /** Chờ 1 yêu cầu nhận file; `null` nếu hết thời gian. */
     fun awaitRequest(timeoutSecs: Long): IncomingInfo? = try {
@@ -200,7 +210,7 @@ class TransferRunner private constructor(context: Context) {
         null
     }
 
-    /** Đồng ý nhận file vào FD đích (Kotlin mở rồi `detachFd`). */
+    /** Đồng ý nhận file vào FD đích ([prepareTarget] sinh fd). */
     fun acceptRequest(fileId: ULong, fd: Int): Boolean = try {
         val active = session ?: return false
         active.acceptTransfer(fileId, fd)
@@ -249,21 +259,29 @@ class TransferRunner private constructor(context: Context) {
         null
     }
 
-    /** File đích trong thư mục app — tên đã sanitize (metadata từ peer không tin được). */
-    fun receiveTarget(rawName: String): File {
-        val dir = File(appContext.getExternalFilesDir(null), "received").also { it.mkdirs() }
-        return File(dir, sanitizeFileName(rawName))
+    /** Người dùng bấm "Không khớp"/Huỷ — hủy ghép nối, đóng connection. */
+    fun reject() {
+        val active = session ?: return
+        session = null
+        started.set(false)
+        executor.execute {
+            runCatching { active.reject() }.onFailure { log("reject: ${it.javaClass.simpleName}:${it.message}") }
+            log("đã hủy ghép nối")
+        }
     }
 
-    private val appContext = context.applicationContext
-
     // ── Luồng nội bộ ────────────────────────────────────────────────────────
+
+    private fun closeSession() {
+        session?.closeSession()
+        session = null
+        started.set(false)
+    }
 
     private fun hostSession() {
         val address = forcedAddress ?: p2p.localP2pAddress?.hostAddress
         if (address.isNullOrEmpty()) return log("HOST: no p2p address yet")
         val socket = try {
-            // Port LAN cố định khác P2P — QR mang đúng port này.
             val port = if (forcedAddress == null) TestConfig.UDP_PORT else TestConfig.UDP_PORT + 1
             FdHandover.serverSocket(address, port)
         } catch (error: Exception) {
@@ -273,7 +291,10 @@ class TransferRunner private constructor(context: Context) {
         log("HOST: ${FdHandover.tryBindP2pNetwork(p2p.findP2pNetwork(), socket)}")
         val fd = FdHandover.detach(socket).fd
         try {
-            val active = Session.hostFromFd(fd, address, DEVICE_NAME)
+            val active = Session.hostFromFd(
+                fd, address, DEVICE_NAME,
+                groupCredentials?.first, groupCredentials?.second,
+            )
             session = active
             val payload = active.invitationPayload()
             log("INVITATION=$payload")
@@ -281,9 +302,12 @@ class TransferRunner private constructor(context: Context) {
             executor.execute {
                 try {
                     log("accept: waiting")
+                    // accept() tự xác nhận SAS ngầm → trả về khi đã Paired.
                     active.accept(TestConfig.ACCEPT_TIMEOUT_SEC.toUInt())
                     log("accept: ok SAS=${active.sas()} state=${active.state()}")
                     onSas(active.sas())
+                    onPaired()
+                    runAutoTransfer()
                 } catch (error: Exception) {
                     log("accept failed: ${error.javaClass.simpleName}:${error.message}")
                 }
@@ -293,44 +317,50 @@ class TransferRunner private constructor(context: Context) {
         }
     }
 
-    private fun clientSession() {
-        val payload = pendingPayload ?: return log("CLIENT: missing invitation payload")
-        val active = try {
-            Session.client(payload, DEVICE_NAME)
-        } catch (error: Exception) {
-            return log("CLIENT failed: ${error.javaClass.simpleName}:${error.message}")
-        }
-        session = active
+    private fun connectSession() {
+        val active = session ?: return log("CLIENT: chưa có session")
         executor.execute {
             try {
+                // connect() tự join HELLO + xác nhận SAS ngầm → trả về khi đã Paired.
                 active.connect(CONFIRM_TIMEOUT_SEC)
                 log("connect: ok SAS=${active.sas()} state=${active.state()}")
                 onSas(active.sas())
+                onPaired()
+                runAutoTransfer()
             } catch (error: Exception) {
                 log("connect failed: ${error.javaClass.simpleName}:${error.message}")
             }
         }
     }
 
-    /** A (adb): chờ yêu cầu rồi từ chối — kiểm tra không byte nào được ghi. */
-    fun rejectIncoming() = executor.execute {
-        val request = awaitRequest(60)
-        if (request == null) return@execute log("REJECT: no incoming request")
-        val target = receiveTarget(request.filename)
-        log("REJECT: ${request.filename} before=${target.length()}")
-        rejectRequest(request.fileId, uniffi.vishare_ffi.RejectReasonFfi.DECLINED)
-        log("REJECT: after=${target.length()} (phải = 0)")
+    /** Luồng headless (adb): ghép nối xong thì tự gửi/nhận file mẫu. */
+    fun autoTransfer() {
+        autoTransferRequested = true
+        runAutoTransfer()
     }
 
-    /** Luồng headless: tự nhận 1 file vào thư mục app. */
+    private fun runAutoTransfer() {
+        if (!autoTransferRequested) return
+        executor.execute {
+            val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_SEC.toLong() * 1000
+            while (session?.state() != "Paired" && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+            }
+            if (session?.state() != "Paired") return@execute log("autoTransfer: chưa Paired")
+            autoTransferRequested = false
+            if (role == ROLE_HOST) autoReceive() else autoSend()
+        }
+    }
+
+    /** Luồng headless: tự nhận 1 file vào thư mục đích chuẩn. */
     private fun autoReceive() {
         val request = awaitRequest(REQUEST_TIMEOUT_SEC) ?: return log("receive: no request")
         log("receive: filename=${request.filename} size=${request.size} blake3=${request.blake3}")
-        val target = receiveTarget(request.filename)
-        val fd = openTargetFd(target)
-        acceptRequest(request.fileId, fd)
+        val target = prepareTarget(request.filename)
+        acceptRequest(request.fileId, target.fd)
         val done = waitResult(RESULT_TIMEOUT_SEC)
-        log("receive done: $done path=${target.absolutePath} bytes=${target.length()}")
+        target.commit()
+        log("receive done: $done path=${target.path()}")
     }
 
     /** Luồng headless: gửi file mẫu 1 MB (tạo nếu chưa có). */
@@ -344,12 +374,27 @@ class TransferRunner private constructor(context: Context) {
         log("send result: ${sendFileFd(fd, source.name)}")
     }
 
+    /** Luồng headless (adb test): chờ yêu cầu rồi từ chối — kiểm tra không ghi byte nào. */
+    fun rejectIncoming() = executor.execute {
+        val request = awaitRequest(60) ?: return@execute log("REJECT: no incoming request")
+        log("REJECT: ${request.filename} size=${request.size}")
+        val ok = rejectRequest(request.fileId, RejectReasonFfi.DECLINED)
+        log("REJECT: sent=$ok — không byte nào được ghi")
+    }
+
+    /** Chọn tên file nằm trong external files dir để luồng headless gửi (test file lớn). */
+    fun setSendFileName(name: String?) {
+        forcedSendName = name
+    }
+
     companion object {
         private const val TAG = "ViShareTransfer"
         private const val DEVICE_NAME = "ViShare PoC"
         private const val ROLE_HOST = "host"
         private const val ROLE_CLIENT = "client"
         private const val SAMPLE_SIZE = 1_048_576
+        private const val DEST_DIR = "ViShare"
+        private const val CREDENTIALS_WAIT_SEC = 2L
         private val CONFIRM_TIMEOUT_SEC = 120u
         private val REQUEST_TIMEOUT_SEC = 120L
         private val RESULT_TIMEOUT_SEC = 300L
@@ -361,6 +406,16 @@ class TransferRunner private constructor(context: Context) {
             instance ?: TransferRunner(context.applicationContext).also { instance = it }
     }
 }
+
+/** FD đích bàn giao cho Rust + đường dẫn hiển thị; [commit] chốt khi nhận xong,
+ *  [discard] xoá file dở khi phiên bị huỷ giữa chừng. */
+data class TargetFd(
+    val fd: Int,
+    /** Đường dẫn hiển thị — gọi **sau** [commit] vì MediaStore chốt tên lúc đó. */
+    val path: () -> String,
+    val commit: () -> Unit,
+    val discard: () -> Unit,
+)
 
 /** Mở file đích (tạo/truncate) rồi `detachFd` — Rust sở hữu fd, Kotlin không close. */
 internal fun openTargetFd(target: File): Int =

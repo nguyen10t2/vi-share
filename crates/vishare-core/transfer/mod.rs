@@ -456,6 +456,16 @@ impl Receiver {
         }
     }
 
+    /// Không chặn: lấy 1 yêu cầu nếu có — cho UI poll qua `snapshot()`.
+    pub fn try_next_request(&self) -> Option<IncomingFile> {
+        self.requests.try_lock().ok()?.try_recv().ok()
+    }
+
+    /// Không chặn: lấy 1 kết quả transfer nếu có — cho UI poll qua `snapshot()`.
+    pub fn try_next_result(&self) -> Option<Result<Completed, TransferError>> {
+        self.outcomes.try_lock().ok()?.try_recv().ok()
+    }
+
     /// Chỉ dành cho luồng hỏi người dùng: chờ tối đa `timeout` một `TransferRequest`.
     pub async fn next_request(&self, timeout: Duration) -> Option<IncomingFile> {
         tokio::time::timeout(timeout, self.requests.lock().await.recv())

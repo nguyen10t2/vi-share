@@ -17,6 +17,9 @@ pub struct Invitation {
     pub addr: SocketAddr,
     pub fingerprint: [u8; 32],
     pub expires_at: u64,
+    /// Tuỳ chọn: thông tin nhóm Wi-Fi Direct để B join thẳng không cần discovery.
+    pub ssid: Option<String>,
+    pub passphrase: Option<String>,
 }
 
 impl Invitation {
@@ -28,11 +31,20 @@ impl Invitation {
             addr,
             fingerprint,
             expires_at: unix_now().saturating_add(QR_TTL.as_secs()),
+            ssid: None,
+            passphrase: None,
         })
     }
 
+    /// Gắn thông tin nhóm P2P vào lời mời — B join-by-credentials không cần discovery.
+    pub fn with_group_credentials(mut self, ssid: &str, passphrase: &str) -> Self {
+        self.ssid = Some(ssid.to_owned());
+        self.passphrase = Some(passphrase.to_owned());
+        self
+    }
+
     pub fn encode(&self) -> String {
-        format!(
+        let mut payload = format!(
             "{QR_PREFIX}?sid={}&nonce={}&addr={}&port={}&fp={}&exp={}",
             b64url_encode(&self.sid),
             b64url_encode(&self.nonce),
@@ -40,7 +52,15 @@ impl Invitation {
             self.addr.port(),
             identity::hex(&self.fingerprint),
             self.expires_at,
-        )
+        );
+        if let (Some(ssid), Some(pass)) = (&self.ssid, &self.passphrase) {
+            payload.push_str(&format!(
+                "&ssid={}&pass={}",
+                b64url_encode(ssid.as_bytes()),
+                b64url_encode(pass.as_bytes()),
+            ));
+        }
+        payload
     }
 
     pub fn decode(payload: &str, now: u64) -> Result<Self, QrError> {
@@ -55,6 +75,8 @@ impl Invitation {
         let mut port = None;
         let mut fp = None;
         let mut exp = None;
+        let mut ssid = None;
+        let mut pass = None;
         for field in query.split('&') {
             let (key, value) = field.split_once('=').ok_or(QrError::Malformed)?;
             match key {
@@ -64,6 +86,8 @@ impl Invitation {
                 "port" => port = Some(value),
                 "fp" => fp = Some(value),
                 "exp" => exp = Some(value),
+                "ssid" => ssid = Some(value),
+                "pass" => pass = Some(value),
                 _ => return Err(QrError::UnknownField(key.to_owned())),
             }
         }
@@ -89,12 +113,25 @@ impl Invitation {
             return Err(QrError::Expired);
         }
 
+        let decoded_string = |raw: Option<&str>| -> Result<Option<String>, QrError> {
+            match raw {
+                None => Ok(None),
+                Some(value) => String::from_utf8(b64url_decode(value)?)
+                    .map(Some)
+                    .map_err(|_| QrError::Malformed),
+            }
+        };
+        let ssid = decoded_string(ssid)?;
+        let passphrase = decoded_string(pass)?;
+
         Ok(Self {
             sid,
             nonce,
             addr: SocketAddr::new(addr, port),
             fingerprint,
             expires_at,
+            ssid,
+            passphrase,
         })
     }
 }

@@ -5,7 +5,7 @@ import dev.vishare.app.ui.Language
 import dev.vishare.app.ui.ThemeMode
 
 /** Giai đoạn luồng ghép nối/truyền file. */
-enum class Phase { Idle, Hosting, Joining, Connecting, Sas, Ready, Done }
+enum class Phase { Idle, Hosting, Joining, Connecting, Ready, Done }
 
 /** File đến — model hiển thị, không phụ thuộc binding FFI. */
 data class IncomingFile(val name: String, val size: Long, val blake3: String)
@@ -20,14 +20,13 @@ data class TransferUiState(
     val phase: Phase = Phase.Idle,
     val isHost: Boolean = false,
     val invite: String? = null,
-    val credentials: String? = null,
     val sas: String = "",
     val joinInput: String = "",
     val incoming: IncomingFile? = null,
     val result: String? = null,
     val resultOk: Boolean = true,
-    val progress: TransferProgress? = null,
     val busy: Boolean = false,
+    val progress: TransferProgress? = null,
     val logs: List<String> = emptyList(),
 )
 
@@ -35,16 +34,11 @@ data class TransferUiState(
 interface TransferActions {
     fun receiveOverP2p()
     fun receiveOverLan()
-    fun showCredentials()
     fun showJoin()
     fun join()
     fun updateJoinInput(value: String)
-    fun confirmPairing()
-    fun rejectPairing()
     fun cancel()
     fun sendFile(uri: Uri)
-    fun acceptIncoming()
-    fun declineIncoming()
     fun continueAfterDone()
     fun setThemeMode(mode: ThemeMode)
     fun setLanguage(language: Language)

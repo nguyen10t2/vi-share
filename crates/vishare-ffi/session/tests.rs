@@ -13,6 +13,28 @@ use std::time::Duration;
 
 use super::*;
 
+/// Máy B không tự parse QR: `invite_network()` phải trả đúng thông tin nhóm P2P
+/// mà máy A nhúng vào payload (nếu không B không join được group).
+#[test]
+fn invite_network_carries_group_credentials() {
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        Some("DIRECT-test-group".into()),
+        Some("s3cretPass".into()),
+    )
+    .unwrap();
+
+    let client = Session::client(host.invitation_payload().unwrap(), "B".into()).unwrap();
+    let network = client.invite_network().expect("payload phải có ssid/pass");
+    assert_eq!(network.group_ssid.as_deref(), Some("DIRECT-test-group"));
+    assert_eq!(network.group_passphrase.as_deref(), Some("s3cretPass"));
+    // Máy A không có gì để join — không được trả về thông tin mạng.
+    assert!(host.invite_network().is_none());
+}
+
 fn temp_dir() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -29,22 +51,20 @@ fn paired_sessions() -> (Arc<Session>, Arc<Session>, PathBuf) {
     let dir = temp_dir();
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let fd = socket.into_raw_fd();
-    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into()).unwrap();
+    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into(), None, None).unwrap();
     let payload = host.invitation_payload().unwrap();
     assert!(payload.starts_with("vishare-pair.v1?"), "{payload}");
 
     let client = Session::client(payload, "B".into()).unwrap();
 
-    // B connect + confirm chạy trên thread khác vì cả hai bên đều blocking.
+    // B connect chạy trên thread khác — accept/connect tự xác nhận SAS ngầm.
     let client_thread = {
         let client = Arc::clone(&client);
         std::thread::spawn(move || {
             client.connect(30).unwrap();
-            client.confirm(30).unwrap();
         })
     };
     host.accept(30).unwrap();
-    host.confirm(30).unwrap();
     client_thread.join().unwrap();
 
     let sas = host.sas().unwrap();
@@ -131,7 +151,7 @@ fn close_during_accept_unblocks_the_host() {
     let dir = temp_dir();
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let fd = socket.into_raw_fd();
-    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into()).unwrap();
+    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into(), None, None).unwrap();
 
     let host_thread = {
         let host = Arc::clone(&host);

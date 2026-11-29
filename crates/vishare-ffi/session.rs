@@ -44,6 +44,24 @@ pub struct ProgressInfo {
     pub total: u64,
 }
 
+/// Thông tin mạng P2P trong lời mời — Kotlin dùng để join group, không tự parse QR.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct InviteNetwork {
+    pub group_ssid: Option<String>,
+    pub group_passphrase: Option<String>,
+}
+
+/// Toàn bộ trạng thái cho UI trong 1 lần gọi — thay cho nhiều luồng poll.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SessionState {
+    pub phase: String,
+    pub sas: String,
+    pub progress: Option<ProgressInfo>,
+    pub incoming: Option<IncomingInfo>,
+    pub completed: Vec<CompletedInfo>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CompletedInfo {
     pub file_id: u64,
@@ -97,7 +115,6 @@ enum Pairing {
         invitation: Invitation,
         device_name: String,
     },
-    Client(ClientSession),
 }
 
 struct Paired {
@@ -115,6 +132,10 @@ pub struct Session {
     sas: StdMutex<Option<String>>,
     /// `file_id` tăng dần cho mỗi transfer B gửi (A dùng đúng id B khai báo).
     file_ids: AtomicU64,
+    /// Yêu cầu nhận file đang chờ quyết định — [Self::snapshot] trả về cho UI.
+    pending: StdMutex<Option<IncomingInfo>>,
+    /// Lỗi transfer gần nhất — [Self::snapshot] trả về cho UI.
+    last_error: StdMutex<Option<String>>,
 }
 
 impl Session {
@@ -130,6 +151,8 @@ impl Session {
             paired: AsyncMutex::new(None),
             sas: StdMutex::new(None),
             file_ids: AtomicU64::new(0),
+            pending: StdMutex::new(None),
+            last_error: StdMutex::new(None),
         }
     }
 
@@ -192,6 +215,8 @@ impl Session {
         fd: i32,
         advertise_ip: Option<String>,
         device_name: String,
+        group_ssid: Option<String>,
+        group_passphrase: Option<String>,
     ) -> Result<Arc<Self>, FfiError> {
         let advertise = match advertise_ip.as_deref() {
             None | Some("") => None,
@@ -199,10 +224,21 @@ impl Session {
                 FfiError::InvalidArgument(format!("IP không hợp lệ: {ip}"))
             })?),
         };
+        let credentials = match (group_ssid.as_deref(), group_passphrase.as_deref()) {
+            (Some(ssid), Some(pass)) if !ssid.is_empty() && !pass.is_empty() => {
+                Some((ssid.to_owned(), pass.to_owned()))
+            }
+            (None, None) => None,
+            _ => {
+                return Err(FfiError::InvalidArgument(
+                    "ssid/passphrase phải đi cùng nhau".into(),
+                ))
+            }
+        };
         let runtime = Self::runtime()?;
         // Endpoint::new sinh driver task → cần ambient runtime context.
         let _enter = runtime.enter();
-        let host = HostSession::from_fd(fd as RawFd, advertise, device_name)?;
+        let host = HostSession::from_fd(fd as RawFd, advertise, device_name, credentials)?;
         let endpoint = host.endpoint();
         Ok(Arc::new(Self::new(
             runtime,
@@ -235,7 +271,10 @@ impl Session {
         })
     }
 
-    /// Máy B: kết nối + bắt tay + HELLO/HELLO_ACK; trả về kèm SAS.
+    /// Máy B: kết nối + bắt tay + HELLO/HELLO_ACK + xác nhận SAS ngầm → Paired.
+    ///
+    /// UX production: không bắt người dùng đối chiếu SAS rồi bấm xác nhận 2 phía —
+    /// xác nhận chạy ngầm; vẫn hiển thị SAS để đối chiếu thủ công và hủy được bằng [Self::reject].
     pub fn connect(&self, timeout_secs: u32) -> Result<(), FfiError> {
         self.runtime.block_on(async {
             let mut guard = self.pairing.lock().await;
@@ -252,30 +291,56 @@ impl Session {
                 }
                 None => return Err(FfiError::InvalidArgument("session đã đóng".into())),
             };
-            let client = ClientSession::connect(
-                invitation,
-                device_name,
-                Self::seconds(timeout_secs),
-            )
-            .await?;
+            let timeout = Self::seconds(timeout_secs);
+            let mut client =
+                ClientSession::connect(invitation, device_name, timeout).await?;
             *self.sas_slot() = client.sas().map(str::to_owned);
-            *self.endpoint_slot() = Some(client.endpoint());
-            *guard = Some(Pairing::Client(client));
+            client.confirm(timeout).await?;
+            let endpoint = client.endpoint();
+            *self.endpoint_slot() = Some(endpoint.clone());
+            let (_ep, connection, send, recv) = client.into_transfer()?;
+            drop(guard);
+            self.finish_pairing(endpoint, connection, send, recv).await;
             Ok(())
         })
     }
 
-    /// Máy A: chờ máy B kết nối + HELLO hợp lệ; trả về kèm SAS.
+    /// Máy A: chờ B kết nối + HELLO hợp lệ + xác nhận SAS ngầm → Paired.
     pub fn accept(&self, timeout_secs: u32) -> Result<(), FfiError> {
         self.runtime.block_on(async {
             let mut guard = self.pairing.lock().await;
-            let host = match guard.as_mut() {
-                Some(Pairing::Host(host)) => host,
-                _ => return Err(FfiError::InvalidArgument("chỉ máy A được accept".into())),
-            };
-            host.accept(Self::seconds(timeout_secs)).await?;
-            *self.sas_slot() = host.sas().map(str::to_owned);
-            Ok(())
+            let timeout = Self::seconds(timeout_secs);
+            match guard.take() {
+                Some(Pairing::Host(mut host)) => {
+                    host.accept(timeout).await?;
+                    *self.sas_slot() = host.sas().map(str::to_owned);
+                    host.confirm(timeout).await?;
+                    let endpoint = host.endpoint();
+                    let (_ep, connection, send, recv) = host.into_transfer()?;
+                    drop(guard);
+                    self.finish_pairing(endpoint, connection, send, recv).await;
+                    Ok(())
+                }
+                Some(other) => {
+                    *guard = Some(other);
+                    Err(FfiError::InvalidArgument("chỉ máy A được accept".into()))
+                }
+                None => Err(FfiError::InvalidArgument("session đã đóng".into())),
+            }
+        })
+    }
+
+    /// Thông tin mạng P2P trong lời mời (máy B, trước khi kết nối) — Kotlin dùng để
+    /// join group; không tự parse payload QR ở Kotlin.
+    pub fn invite_network(&self) -> Option<InviteNetwork> {
+        self.runtime.block_on(async {
+            match self.pairing.lock().await.as_ref() {
+                Some(Pairing::ClientReady { invitation, .. }) => Some(InviteNetwork {
+                    group_ssid: invitation.ssid.clone(),
+                    group_passphrase: invitation.passphrase.clone(),
+                }),
+                _ => None,
+            }
         })
     }
 
@@ -296,7 +361,6 @@ impl Session {
         match self.pairing.try_lock() {
             Ok(guard) => match guard.as_ref() {
                 Some(Pairing::Host(host)) => format!("{:?}", host.state()),
-                Some(Pairing::Client(client)) => format!("{:?}", client.state()),
                 Some(Pairing::ClientReady { .. }) => "QrScanned".into(),
                 None => "Closed".into(),
             },
@@ -304,49 +368,74 @@ impl Session {
         }
     }
 
-    /// Hai bên cùng bấm "Khớp" → Paired, sẵn sàng transfer.
-    pub fn confirm(&self, timeout_secs: u32) -> Result<(), FfiError> {
-        self.runtime.block_on(async {
-            let mut guard = self.pairing.lock().await;
-            match guard.take() {
-                Some(Pairing::Host(mut host)) => {
-                    host.confirm(Self::seconds(timeout_secs)).await?;
-                    *self.sas_slot() = host.sas().map(str::to_owned);
-                    let endpoint = host.endpoint();
-                    let (_ep, connection, send, recv) = host.into_transfer()?;
-                    drop(guard);
-                    self.finish_pairing(endpoint, connection, send, recv).await;
-                    Ok(())
+    /// Toàn bộ trạng thái UI trong 1 lần gọi (phase, SAS, progress, file đến, kết quả).
+    ///
+    /// Kết quả transfer trả về lần gọi này **bị tiêu** (drain) — UI xử lý rồi thôi.
+    /// Yêu cầu nhận file đang chờ giữ nguyên cho tới khi [Self::accept_transfer]/[Self::reject_transfer].
+    pub fn snapshot(&self) -> SessionState {
+        let paired = self.runtime.block_on(async { self.paired.lock().await.clone() });
+        let incoming = {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            if pending.is_none() {
+                if let Some(p) = &paired {
+                    *pending = p.receiver.try_next_request().map(incoming_info);
                 }
-                Some(Pairing::Client(mut client)) => {
-                    client.confirm(Self::seconds(timeout_secs)).await?;
-                    *self.sas_slot() = client.sas().map(str::to_owned);
-                    let endpoint = client.endpoint();
-                    let (_ep, connection, send, recv) = client.into_transfer()?;
-                    drop(guard);
-                    self.finish_pairing(endpoint, connection, send, recv).await;
-                    Ok(())
-                }
-                Some(other) => {
-                    *guard = Some(other);
-                    Err(FfiError::InvalidArgument(
-                        "session chưa sẵn sàng xác nhận".into(),
-                    ))
-                }
-                None => Err(FfiError::InvalidArgument("session đã đóng".into())),
             }
-        })
+            pending.clone()
+        };
+        let mut completed = Vec::new();
+        if let Some(p) = &paired {
+            while let Some(result) = p.receiver.try_next_result() {
+                match result {
+                    Ok(done) => {
+                        self.clear_pending(done.file_id);
+                        completed.push(completed_info(done));
+                    }
+                    Err(err) => {
+                        *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some(err.to_string());
+                    }
+                }
+            }
+        }
+        let progress = paired.as_ref().and_then(|p| {
+            let (name, sent, total) = p.sender.progress().snapshot();
+            let (name, sent, total) = if total > 0 {
+                (name, sent, total)
+            } else {
+                p.receiver.progress().snapshot()
+            };
+            (total > 0).then(|| ProgressInfo { filename: name, sent, total })
+        });
+        SessionState {
+            phase: self.state(),
+            sas: self.sas_slot().clone().unwrap_or_default(),
+            progress,
+            incoming,
+            completed,
+            // Lỗi cũng "drain" như `completed`: UI xử lý một lần, không kẹt ở lỗi cũ.
+            error: self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        }
     }
 
-    /// Người dùng bấm "Không khớp" → hủy pairing, đóng connection.
+    fn clear_pending(&self, file_id: u64) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.as_ref().is_some_and(|info| info.file_id == file_id) {
+            *pending = None;
+        }
+    }
+
+    /// Người dùng bấm "Không khớp"/Huỷ → hủy ghép nối, đóng connection.
     pub fn reject(&self) -> Result<(), FfiError> {
         let pairing = self
             .runtime
             .block_on(async { self.pairing.lock().await.take() });
-        match pairing {
-            Some(Pairing::Host(mut host)) => host.reject(),
-            Some(Pairing::Client(mut client)) => client.reject(),
-            _ => {}
+        if let Some(Pairing::Host(mut host)) = pairing {
+            host.reject();
         }
         self.close_session();
         Ok(())
@@ -406,7 +495,9 @@ impl Session {
         paired
             .receiver
             .accept(file_id, Target::Fd(fd as RawFd))
-            .map_err(FfiError::from)
+            .map_err(FfiError::from)?;
+        self.clear_pending(file_id);
+        Ok(())
     }
 
     /// Người nhận: từ chối với lý do.
@@ -415,7 +506,9 @@ impl Session {
         paired
             .receiver
             .reject(file_id, reason.into())
-            .map_err(FfiError::from)
+            .map_err(FfiError::from)?;
+        self.clear_pending(file_id);
+        Ok(())
     }
 
     /// Chờ kết quả của một transfer (người nhận): `null` nếu chưa có trong `timeout`.

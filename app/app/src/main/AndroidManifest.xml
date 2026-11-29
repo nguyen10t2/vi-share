@@ -14,6 +14,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Chỉ API 26–28 cần để ghi file vào Download/ViShare bằng File API; 29+ dùng MediaStore -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:allowBackup="true"
@@ -64,9 +68,7 @@
                 <action android:name="dev.vishare.app.transfer.CLIENT" />
                 <action android:name="dev.vishare.app.transfer.CONFIRM" />
                 <action android:name="dev.vishare.app.transfer.RESET" />
-                <action android:name="dev.vishare.app.transfer.CREDENTIALS" />
                 <action android:name="dev.vishare.app.transfer.SEND_FILE" />
-                <action android:name="dev.vishare.app.transfer.JOIN" />
                 <action android:name="dev.vishare.app.transfer.STOP" />
             </intent-filter>
         </receiver>

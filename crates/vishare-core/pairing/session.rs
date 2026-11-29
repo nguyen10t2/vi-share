@@ -36,7 +36,7 @@ pub struct HostSession {
 impl HostSession {
     /// Bind UDP, sinh identity, dựng endpoint server và tạo lời mời QR.
     pub fn create(bind: SocketAddr, device_name: impl Into<String>) -> Result<Self, SessionError> {
-        Self::from_socket(UdpSocket::bind(bind)?, None, device_name)
+        Self::from_socket(UdpSocket::bind(bind)?, None, device_name, None)
     }
 
     /// Dựng host từ socket UDP đã bind sẵn (FD bàn giao từ Kotlin, hoặc desktop test).
@@ -47,6 +47,7 @@ impl HostSession {
         socket: UdpSocket,
         advertise: Option<IpAddr>,
         device_name: impl Into<String>,
+        group_credentials: Option<(String, String)>,
     ) -> Result<Self, SessionError> {
         let bound = socket.local_addr()?;
         let advertise_addr = SocketAddr::new(
@@ -61,7 +62,10 @@ impl HostSession {
             socket,
             Arc::new(TokioRuntime),
         )?;
-        let invitation = Invitation::new(advertise_addr, identity.fingerprint())?;
+        let mut invitation = Invitation::new(advertise_addr, identity.fingerprint())?;
+        if let Some((ssid, passphrase)) = group_credentials {
+            invitation = invitation.with_group_credentials(&ssid, &passphrase);
+        }
 
         let mut state = StateMachine::new(Role::Host);
         state.transition(PairingState::InvitationReady)?;
@@ -86,10 +90,11 @@ impl HostSession {
         fd: RawFd,
         advertise: Option<IpAddr>,
         device_name: impl Into<String>,
+        group_credentials: Option<(String, String)>,
     ) -> Result<Self, SessionError> {
         // SAFETY: nhận quyền sở hữu FD trước mọi nhánh lỗi để không leak.
         let socket = unsafe { UdpSocket::from_raw_fd(fd) };
-        Self::from_socket(socket, advertise, device_name)
+        Self::from_socket(socket, advertise, device_name, group_credentials)
     }
 
     /// Clone endpoint (giữ handle để hủy kết nối từ thread khác khi FFI gọi `close`).

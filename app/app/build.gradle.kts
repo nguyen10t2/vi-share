@@ -94,6 +94,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.kotlinx.coroutines.core)
+    // Quét/hiện QR (mã mời) — zxing thuần Java, không camera service riêng
+    implementation(libs.zxing.android.embedded)
     // UniFFI Kotlin binding gọi native qua JNA, không phải JNI (dependencies.md §5)
     implementation("net.java.dev.jna:jna:5.12.0@aar")
     testImplementation(libs.junit)

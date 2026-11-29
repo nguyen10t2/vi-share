@@ -120,6 +120,26 @@ async fn mitm_two_sessions_yield_different_sas() {
 
 // --- QR invitation ---
 
+#[test]
+fn qr_roundtrip_with_optional_group_credentials() {
+    let invitation = sample_invitation()
+        .with_group_credentials("DIRECT-ab-vivo Y02", "p@ss word&+");
+    let encoded = invitation.encode();
+    assert!(encoded.contains("&ssid=") && encoded.contains("&pass="));
+    let decoded = Invitation::decode(&encoded, 0).unwrap();
+    assert_eq!(decoded.ssid.as_deref(), Some("DIRECT-ab-vivo Y02"));
+    assert_eq!(decoded.passphrase.as_deref(), Some("p@ss word&+"));
+    assert_eq!(decoded.addr, invitation.addr);
+    assert_eq!(decoded.fingerprint, invitation.fingerprint);
+}
+
+#[test]
+fn qr_without_credentials_stays_compatible() {
+    let encoded = sample_invitation().encode();
+    assert!(!encoded.contains("ssid="));
+    assert_eq!(Invitation::decode(&encoded, 0).unwrap().ssid, None);
+}
+
 fn sample_invitation() -> Invitation {
     Invitation {
         sid: [1u8; 16],
@@ -127,6 +147,8 @@ fn sample_invitation() -> Invitation {
         addr: SocketAddr::from(([192, 168, 49, 1], 45678)),
         fingerprint: [3u8; 32],
         expires_at: 2_000_000_000,
+        ssid: None,
+        passphrase: None,
     }
 }
 

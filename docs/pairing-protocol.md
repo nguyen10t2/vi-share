@@ -248,6 +248,13 @@ hiển thị = "1234 5678"                     // 8 chữ số, 2 nhóm 4 — đ
 
 **[Fact]** Không có kênh out-of-band tự động nào giữa hai máy ngoài QR + giọng nói/mắt người — so sánh SAS là điểm trust cuối. Đây là giới hạn thiết kế có chủ đích (không tài khoản, không server).
 
+> **Triển khai v0.1 (UX):** giao thức giữ nguyên `CONFIRM`, nhưng app **tự gửi CONFIRM
+> ngay khi có SAS** (trong `Session::accept`/`Session::connect`) thay vì chờ người bấm.
+> SAS vẫn hiện trên cả hai máy để đối chiếu; người dùng chỉ can thiệp khi thấy lệch
+> (bấm **Kết thúc phiên**). Hệ quả bảo mật được ghi ở [`security.md`](security.md) §6 mục 1.
+> Nếu cần quay lại mô hình chặn: bỏ lời gọi `confirm` tự động trong `accept`/`connect`
+> và thêm lại nút Khớp — không phải đổi protocol hay format message.
+
 ### 5.4 Trạng thái chờ xác nhận
 
 - Timeout SAS: **120 giây** kể từ khi handshake xong. Hết giờ → hủy session.

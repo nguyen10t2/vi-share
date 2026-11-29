@@ -48,7 +48,12 @@ class P2pController(
                     "Connection: formed=${info.groupFormed}, GO=${info.isGroupOwner}," +
                         " address=${info.groupOwnerAddress?.hostAddress}",
                 )
-                if (info.groupFormed) refreshP2pAddress(info)
+                if (info.groupFormed) {
+                    refreshP2pAddress(info)
+                    // Nhóm hình thành là lúc duy nhất biết chắc — hỏi ngay sau connect() sẽ
+                    // trả formed=false (đua), nên đây mới là tín hiệu đáng tin.
+                    onConnected?.invoke()
+                }
             }
         }
     }
@@ -124,20 +129,15 @@ class P2pController(
             .setPassphrase(passphrase)
             .build()
         manager.connect(channel, config, listener("joinByCredentials"))
-        manager.requestConnectionInfo(channel) { info ->
-            log("Connection (join): formed=${info.groupFormed}, GO=${info.isGroupOwner}," +
-                " address=${info.groupOwnerAddress?.hostAddress}")
-            if (info.groupFormed) {
-                refreshP2pAddress(info)
-                onConnected?.invoke()
-            }
-        }
     }
 
     /** A: trả SSID/passphrase group hiện tại để máy B join-by-credentials. */
     fun requestGroupCredentials(onResult: (String, String) -> Unit) {
         manager.requestGroupInfo(channel) { group ->
-            onResult(group.networkName, group.passphrase)
+            if (group == null) return@requestGroupInfo // chưa có group — bỏ qua
+            val ssid = group.networkName
+            val passphrase = group.passphrase
+            if (!ssid.isNullOrEmpty() && !passphrase.isNullOrEmpty()) onResult(ssid, passphrase)
         }
     }
 
@@ -163,6 +163,7 @@ class P2pController(
 
     private fun refreshP2pAddress(info: WifiP2pInfo) {
         manager.requestGroupInfo(channel) { group ->
+            if (group == null) return@requestGroupInfo
             log("P2P iface=${group.`interface`}")
             p2pInterfaceName = group.`interface`
             val iface = NetworkInterface.getByName(group.`interface`)
