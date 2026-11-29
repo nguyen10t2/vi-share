@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -280,27 +282,38 @@ private fun IncomingDialog(request: IncomingFile, strings: Strings, actions: Tra
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IconChip(
+    selected: Boolean,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, fontSize = 18.sp) },
+        modifier = Modifier.padding(end = 0.dp),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsCard(settings: UiSettings, strings: Strings, actions: TransferActions) = Card(modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(strings.settingsTitle, style = MaterialTheme.typography.titleMedium)
         Text(strings.themeLabel, style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = settings.themeMode == ThemeMode.SYSTEM,
-                onClick = { actions.setThemeMode(ThemeMode.SYSTEM) },
-                label = { Text(strings.themeSystem) },
-            )
-            FilterChip(
-                selected = settings.themeMode == ThemeMode.LIGHT,
-                onClick = { actions.setThemeMode(ThemeMode.LIGHT) },
-                label = { Text(strings.themeLight) },
-            )
-            FilterChip(
-                selected = settings.themeMode == ThemeMode.DARK,
-                onClick = { actions.setThemeMode(ThemeMode.DARK) },
-                label = { Text(strings.themeDark) },
-            )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconChip(selected = settings.themeMode == ThemeMode.SYSTEM,
+                label = "📱", contentDescription = strings.themeSystem,
+                onClick = { actions.setThemeMode(ThemeMode.SYSTEM) })
+            IconChip(selected = settings.themeMode == ThemeMode.LIGHT,
+                label = "☀", contentDescription = strings.themeLight,
+                onClick = { actions.setThemeMode(ThemeMode.LIGHT) })
+            IconChip(selected = settings.themeMode == ThemeMode.DARK,
+                label = "☾", contentDescription = strings.themeDark,
+                onClick = { actions.setThemeMode(ThemeMode.DARK) })
         }
         Text(strings.langLabel, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

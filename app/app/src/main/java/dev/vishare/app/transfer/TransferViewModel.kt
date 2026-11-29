@@ -72,6 +72,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         val payload = _state.value.joinInput.trim()
         if (payload.isEmpty()) return
         _state.update { it.copy(phase = Phase.Connecting, isHost = false, busy = true, result = null) }
+        TransferForegroundService.start(getApplication())
         // shortcut: addr 192.168.49.x = subnet P2P của Android → phải vào nhóm trước.
         if (payload.contains("addr=192.168.49.")) runner.client(payload) else runner.clientLan(payload)
     }
@@ -92,6 +93,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     override fun cancel() {
         runner.reset()
+        TransferForegroundService.stop(getApplication())
         _state.update { TransferUiState(logs = it.logs) }
     }
 
@@ -128,6 +130,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         _state.update {
             it.copy(phase = Phase.Hosting, isHost = true, invite = null, result = null)
         }
+        TransferForegroundService.start(getApplication())
         if (overLan) runner.hostLan() else runner.host()
     }
 

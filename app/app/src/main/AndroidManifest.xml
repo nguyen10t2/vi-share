@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
@@ -44,6 +47,12 @@
             android:windowSoftInputMode="adjustResize" />
 
         <!-- PoC: trigger smoke test qua adb broadcast (shortcut — gỡ trước release) -->
+        <!-- Giữ transfer sống khi tắt màn hình / P2P idle (docs/todos/p4-survival.md) -->
+        <service
+            android:name=".transfer.TransferForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <!-- Headless transfer MVP: điều khiển bằng adb, không cần UI -->
         <receiver
             android:name=".transfer.TransferTriggerReceiver"

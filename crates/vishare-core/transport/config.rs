@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::TransportConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 use super::error::TransportError;
@@ -46,12 +47,23 @@ pub fn self_signed_cert()
     Ok((certificate, key))
 }
 
+/// Giữ QUIC sống khi màn hình tắt / P2P idle (AOSP shutdown ~150s — `docs/todos/p4-survival.md`).
+const KEEP_ALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn transport_config() -> Arc<TransportConfig> {
+    let mut config = TransportConfig::default();
+    config.keep_alive_interval(Some(KEEP_ALIVE_INTERVAL));
+    Arc::new(config)
+}
+
 /// Server config với 1 cert self-signed, không yêu cầu client cert.
 pub fn server_config() -> Result<quinn::ServerConfig, TransportError> {
     install_crypto_provider();
     let (certificate, key) = self_signed_cert()?;
-    quinn::ServerConfig::with_single_cert(vec![certificate], key)
-        .map_err(|err| TransportError::Tls(err.to_string()))
+    let mut config = quinn::ServerConfig::with_single_cert(vec![certificate], key)
+        .map_err(|err| TransportError::Tls(err.to_string()))?;
+    config.transport_config(transport_config());
+    Ok(config)
 }
 
 /// Client config bỏ qua verify cert (xem `insecure.rs`).
@@ -65,7 +77,9 @@ pub fn client_config() -> Result<quinn::ClientConfig, TransportError> {
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
     let crypto = QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
-    Ok(quinn::ClientConfig::new(Arc::new(crypto)))
+    let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+    config.transport_config(transport_config());
+    Ok(config)
 }
 
 /// Server config từ identity ephemeral của session (cert riêng, ALPN `vishare/1`).
@@ -83,7 +97,9 @@ pub fn server_config_for(
 
     let crypto =
         QuicServerConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
-    Ok(quinn::ServerConfig::with_crypto(Arc::new(crypto)))
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    config.transport_config(transport_config());
+    Ok(config)
 }
 
 /// Client config ghim fingerprint cert của A; resumption và 0-RTT tắt.
@@ -102,5 +118,7 @@ pub fn client_config_pinned(fingerprint: [u8; 32]) -> Result<quinn::ClientConfig
 
     let crypto =
         QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
-    Ok(quinn::ClientConfig::new(Arc::new(crypto)))
+    let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+    config.transport_config(transport_config());
+    Ok(config)
 }

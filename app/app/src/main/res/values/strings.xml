@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ViShare</string>
+    <string name="notification_transfer">Đang truyền file — chạm để xem</string>
 </resources>
