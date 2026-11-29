@@ -38,6 +38,13 @@ pub struct IncomingInfo {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct ProgressInfo {
+    pub filename: String,
+    pub sent: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct CompletedInfo {
     pub file_id: u64,
     pub filename: String,
@@ -361,6 +368,18 @@ impl Session {
         }
     }
 
+    /// Tiến độ transfer realtime (gửi hoặc nhận) để UI hiện tên file + %.
+    pub fn progress(&self) -> Result<ProgressInfo, FfiError> {
+        let paired = self.paired_handle()?;
+        let (name, sent, total) = paired.sender.progress().snapshot();
+        let (name, sent, total) = if total > 0 {
+            (name, sent, total)
+        } else {
+            paired.receiver.progress().snapshot()
+        };
+        Ok(ProgressInfo { filename: name, sent, total })
+    }
+
     /// Gửi file: `fd` do Kotlin bàn giao (`detachFd`), `filename` là tên hiển thị.
     /// Chặn tới khi xong; trả về size + BLAKE3.
     pub fn request_transfer(&self, fd: i32, filename: String) -> Result<String, FfiError> {
@@ -415,3 +434,5 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod progress_tests;

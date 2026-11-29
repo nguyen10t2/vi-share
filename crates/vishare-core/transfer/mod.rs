@@ -13,7 +13,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -148,18 +148,67 @@ impl Control {
     }
 }
 
+/// Tiến độ transfer realtime — Rust ghi, FFI đọc, Kotlin poll mỗi 300ms.
+#[derive(Clone, Default)]
+pub struct TransferProgress {
+    inner: Arc<ProgressInner>,
+}
+
+struct ProgressInner {
+    sent: AtomicU64,
+    total: AtomicU64,
+    name: std::sync::Mutex<String>,
+}
+
+impl Default for ProgressInner {
+    fn default() -> Self {
+        Self {
+            sent: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            name: std::sync::Mutex::new(String::new()),
+        }
+    }
+}
+
+impl TransferProgress {
+    pub fn begin(&self, filename: &str, total: u64) {
+        self.inner.sent.store(0, Ordering::Relaxed);
+        self.inner.total.store(total, Ordering::Relaxed);
+        *self.inner.name.lock().unwrap() = filename.to_owned();
+    }
+
+    pub fn add(&self, bytes: u64) {
+        self.inner.sent.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> (String, u64, u64) {
+        (
+            self.inner.name.lock().unwrap().clone(),
+            self.inner.sent.load(Ordering::Relaxed),
+            self.inner.total.load(Ordering::Relaxed),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct Sender {
     connection: Connection,
     control: Arc<Control>,
+    progress: TransferProgress,
 }
 
 impl Sender {
     pub fn new(connection: Connection, control: Arc<Control>) -> Self {
-        Self {
-            connection,
-            control,
-        }
+        Self { connection, control, progress: TransferProgress::default() }
+    }
+
+    pub fn progress(&self) -> TransferProgress {
+        self.progress.clone()
+    }
+
+    /// Dùng chung bộ đếm với Receiver để FFI có 1 nguồn progress duy nhất.
+    pub fn share_progress(&mut self, progress: TransferProgress) {
+        self.progress = progress;
     }
 
     pub async fn send_file(
@@ -214,6 +263,7 @@ impl Sender {
             return Err(TransferError::InvalidFilename(filename));
         }
         let size = file.metadata()?.len();
+        self.progress.begin(&filename, size);
         let digest = hash_reader(&mut file)?;
         file.seek(SeekFrom::Start(0))?;
 
@@ -274,6 +324,7 @@ impl Sender {
             send.write_all(&buffer[..read])
                 .await
                 .map_err(|err| TransferError::Quinn(err.to_string()))?;
+            self.progress.add(read as u64);
         }
         send.finish()
             .map_err(|err| TransferError::Quinn(err.to_string()))?;
@@ -304,9 +355,14 @@ pub struct Receiver {
     answers: Arc<StdMutex<HashMap<u64, oneshot::Sender<Answer>>>>,
     control_task: JoinHandle<()>,
     accept_task: JoinHandle<()>,
+    progress: TransferProgress,
 }
 
 impl Receiver {
+    pub fn progress(&self) -> TransferProgress {
+        self.progress.clone()
+    }
+
     /// Tự động quyết định theo `decide` (desktop/test) hoặc hỏi người dùng khi `decide = |_| Decision::Ask`.
     pub fn start<F>(connection: Connection, control: Arc<Control>, decide: F) -> Self
     where
@@ -318,6 +374,7 @@ impl Receiver {
             Arc::new(StdMutex::new(HashMap::new()));
         let streams: Arc<StdMutex<HashMap<u64, mpsc::Sender<RecvStream>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
+        let progress = TransferProgress::default();
 
         let accept_task = {
             let connection = connection.clone();
@@ -342,6 +399,7 @@ impl Receiver {
             let outcomes = outcomes_tx.clone();
             let answers = Arc::clone(&answers);
             let streams = Arc::clone(&streams);
+            let progress = progress.clone();
             tokio::spawn(async move {
                 while let Some(msg) = control.next_incoming().await {
                     let Msg::TransferRequest {
@@ -379,8 +437,9 @@ impl Receiver {
                     let control = Arc::clone(&control);
                     let streams = Arc::clone(&streams);
                     let answers = Arc::clone(&answers);
+                    let progress = progress.clone();
                     tokio::spawn(async move {
-                        let result = resolve(control, streams, incoming, answer_rx, answers).await;
+                        let result = resolve(control, streams, incoming, answer_rx, answers, progress).await;
                         let _ = out.send(result).await;
                     });
                 }
@@ -393,6 +452,7 @@ impl Receiver {
             answers,
             control_task,
             accept_task,
+            progress,
         }
     }
 
@@ -452,11 +512,12 @@ async fn resolve(
     incoming: IncomingFile,
     answer_rx: oneshot::Receiver<Answer>,
     answers: Arc<StdMutex<HashMap<u64, oneshot::Sender<Answer>>>>,
+    progress: TransferProgress,
 ) -> Result<Completed, TransferError> {
     let file_id = incoming.file_id;
     let result = match tokio::time::timeout(ANSWER_TIMEOUT, answer_rx).await {
         Ok(Ok(Answer::Accept(target))) => {
-            receive_after_accept(control, streams, incoming, target).await
+            receive_after_accept(control, streams, incoming, target, progress.clone()).await
         }
         Ok(Ok(Answer::Reject(reason))) => {
             let _ = control
@@ -477,6 +538,7 @@ async fn receive_after_accept(
     streams: Arc<StdMutex<HashMap<u64, mpsc::Sender<RecvStream>>>>,
     incoming: IncomingFile,
     target: Target,
+    progress: TransferProgress,
 ) -> Result<Completed, TransferError> {
     let file_id = incoming.file_id;
     if !protocol::is_safe_filename(&incoming.filename) {
@@ -496,7 +558,7 @@ async fn receive_after_accept(
 
     control.send(&Msg::TransferAccept { file_id }).await?;
 
-    let result = receive_one(incoming, meta_rx, stream_rx, cancel, target).await;
+    let result = receive_one(incoming, meta_rx, stream_rx, cancel, target, progress).await;
     streams.lock().unwrap().remove(&file_id);
     control.unregister(file_id);
     result
@@ -508,6 +570,7 @@ async fn receive_one(
     mut stream_rx: mpsc::Receiver<RecvStream>,
     cancel: Arc<AtomicBool>,
     target: Target,
+    progress: TransferProgress,
 ) -> Result<Completed, TransferError> {
     let file_id = incoming.file_id;
 
@@ -543,6 +606,7 @@ async fn receive_one(
         .ok_or(TransferError::Closed)?;
 
     let mut file = open_target(&target)?;
+    progress.begin(&incoming.filename, incoming.size);
     let mut hasher = blake3::Hasher::new();
     let mut written = 0u64;
     let mut buffer = vec![0u8; DATA_CHUNK];
@@ -567,6 +631,7 @@ async fn receive_one(
                 }
                 hasher.update(&buffer[..read]);
                 file.write_all(&buffer[..read])?;
+                progress.add(read as u64);
             }
         }
     }

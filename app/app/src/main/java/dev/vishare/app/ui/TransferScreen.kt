@@ -103,7 +103,7 @@ fun TransferScreen(
 
 private fun statusLabel(state: TransferUiState, strings: Strings): String = when (state.phase) {
     Phase.Idle -> strings.statusReady
-    Phase.Hosting -> strings.statusCreating
+    Phase.Hosting -> if (state.invite == null) strings.statusCreating else strings.statusWaitingPeer
     Phase.Joining -> strings.statusJoining
     Phase.Connecting -> strings.statusConnecting
     Phase.Sas -> strings.statusSas
@@ -219,7 +219,19 @@ private fun SasCard(state: TransferUiState, strings: Strings, actions: TransferA
 private fun ReadyCard(state: TransferUiState, strings: Strings, actions: TransferActions) = Card(modifier = Modifier.fillMaxWidth()) {
     val picker = rememberFilePicker(actions::sendFile)
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val progress = state.progress
         when {
+            progress != null && progress.total > 0 -> {
+                Text("${progress.filename} — ${progress.percent}%", style = MaterialTheme.typography.titleSmall)
+                LinearProgressIndicator(
+                    progress = { progress.percent / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "${strings.sentLabel} ${progress.sent}/${progress.total} B",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             state.isHost -> {
                 Text(strings.hostWaiting, style = MaterialTheme.typography.bodyMedium)
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())

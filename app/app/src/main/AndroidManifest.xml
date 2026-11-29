@@ -65,6 +65,7 @@
                 <action android:name="dev.vishare.app.transfer.CONFIRM" />
                 <action android:name="dev.vishare.app.transfer.RESET" />
                 <action android:name="dev.vishare.app.transfer.CREDENTIALS" />
+                <action android:name="dev.vishare.app.transfer.SEND_FILE" />
                 <action android:name="dev.vishare.app.transfer.JOIN" />
                 <action android:name="dev.vishare.app.transfer.STOP" />
             </intent-filter>

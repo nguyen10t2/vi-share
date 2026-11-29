@@ -6,6 +6,6 @@ mod session;
 
 pub use api::*;
 pub use error::FfiError;
-pub use session::{CompletedInfo, IncomingInfo, RejectReasonFfi, Session};
+pub use session::{CompletedInfo, IncomingInfo, ProgressInfo, RejectReasonFfi, Session};
 
 uniffi::setup_scaffolding!();

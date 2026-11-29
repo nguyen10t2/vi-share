@@ -10,6 +10,7 @@ data class Strings(
     // Trạng thái
     val statusReady: String,
     val statusCreating: String,
+    val statusWaitingPeer: String,
     val statusJoining: String,
     val statusConnecting: String,
     val statusSas: String,
@@ -42,6 +43,7 @@ data class Strings(
     // Ghép nối xong
     val hostWaiting: String,
     val sendingText: String,
+    val sentLabel: String,
     val btnPickFile: String,
     val btnEndSession: String,
     // Hoàn tất
@@ -71,6 +73,7 @@ data class Strings(
         val vi = Strings(
             statusReady = "Sẵn sàng",
             statusCreating = "Đang tạo phiên…",
+            statusWaitingPeer = "Đã có mã mời — chờ máy kia kết nối",
             statusJoining = "Nhập mã mời từ máy nhận",
             statusConnecting = "Đang kết nối…",
             statusSas = "Xác nhận mã an toàn",
@@ -98,6 +101,7 @@ data class Strings(
             btnMismatch = "Không khớp",
             hostWaiting = "Đang chờ file từ máy kia…",
             sendingText = "Đang gửi…",
+            sentLabel = "đã gửi",
             btnPickFile = "Chọn file để gửi",
             btnEndSession = "Kết thúc phiên",
             doneTitle = "Hoàn tất",
@@ -119,6 +123,7 @@ data class Strings(
         val en = Strings(
             statusReady = "Ready",
             statusCreating = "Creating session…",
+            statusWaitingPeer = "Invite ready — waiting for the other device",
             statusJoining = "Paste the invite from the receiver",
             statusConnecting = "Connecting…",
             statusSas = "Verify security code",
@@ -146,6 +151,7 @@ data class Strings(
             btnMismatch = "No match",
             hostWaiting = "Waiting for a file…",
             sendingText = "Sending…",
+            sentLabel = "sent",
             btnPickFile = "Choose a file",
             btnEndSession = "End session",
             doneTitle = "Done",

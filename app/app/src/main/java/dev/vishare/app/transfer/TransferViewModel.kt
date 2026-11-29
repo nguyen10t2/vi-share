@@ -38,6 +38,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     /** Quyết định Nhận/Từ chối cho dialog file đến — receive loop chờ giá trị này. */
     private var decision: CompletableDeferred<Boolean>? = null
+    private var progressJob: kotlinx.coroutines.Job? = null
 
     init {
         runner.onLog = ::appendLog
@@ -48,6 +49,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         runner.onSas = { sas -> _state.update { it.copy(phase = Phase.Sas, sas = sas, busy = false) } }
         runner.onPaired = {
             _state.update { it.copy(phase = Phase.Ready, busy = false) }
+            startProgressPolling()
             if (_state.value.isHost) startReceiveLoop()
         }
         runner.start()
@@ -99,6 +101,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     override fun cancel() {
         runner.reset()
+        progressJob?.cancel()
+        progressJob = null
         TransferForegroundService.stop(getApplication())
         _state.update { TransferUiState(logs = it.logs) }
     }
@@ -149,6 +153,20 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(logs = (it.logs + message).takeLast(LOG_CAP)) }
     }
 
+    /** Poll progress Rust mỗi 300ms — thay spinner bằng tên file + % trên cả 2 máy. */
+    private fun startProgressPolling() {
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val progress = runner.progress()
+                if (progress != null && progress.total > 0) {
+                    _state.update { it.copy(progress = progress) }
+                }
+                kotlinx.coroutines.delay(PROGRESS_INTERVAL_MS)
+            }
+        }
+    }
+
     /** Vòng chờ file đến (máy nhận) — mỗi lần 1 file, bấm "Nhận tiếp" để chờ tiếp. */
     private fun startReceiveLoop() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -192,5 +210,6 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         const val REQUEST_TIMEOUT_SEC = 60L
         const val RESULT_TIMEOUT_SEC = 300L
         const val DECISION_TIMEOUT_MS = 60_000L
+        const val PROGRESS_INTERVAL_MS = 300L
     }
 }

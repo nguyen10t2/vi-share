@@ -25,6 +25,8 @@ class TransferTriggerReceiver : BroadcastReceiver() {
             }
             ACTION_RESET -> runner.reset()
             ACTION_CREDENTIALS -> runner.requestCredentials()
+            ACTION_SEND_FILE -> runner.setSendFileName(intent.getStringExtra("name"))
+            ACTION_REJECT_FILE -> runner.rejectIncoming()
             ACTION_JOIN -> {
                 val decode: (String?) -> String? = { raw ->
                     raw?.let {
@@ -56,6 +58,8 @@ class TransferTriggerReceiver : BroadcastReceiver() {
         const val ACTION_CLIENT = "dev.vishare.app.transfer.CLIENT"
         const val ACTION_RESET = "dev.vishare.app.transfer.RESET"
         const val ACTION_CREDENTIALS = "dev.vishare.app.transfer.CREDENTIALS"
+        const val ACTION_SEND_FILE = "dev.vishare.app.transfer.SEND_FILE"
+        const val ACTION_REJECT_FILE = "dev.vishare.app.transfer.REJECT_FILE"
         const val ACTION_JOIN = "dev.vishare.app.transfer.JOIN"
         const val ACTION_CONFIRM = "dev.vishare.app.transfer.CONFIRM"
         const val ACTION_STOP = "dev.vishare.app.transfer.STOP"

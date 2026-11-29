@@ -53,6 +53,10 @@ class TransferRunner private constructor(context: Context) {
     @Volatile private var pendingPayload: String? = null
     @Volatile private var role: String? = null
     @Volatile private var forcedAddress: String? = null
+    @Volatile private var forcedSendName: String? = null
+
+    /** Chọn tên file nằm trong external files dir để luồng headless gửi (test file lớn). */
+    fun setSendFileName(name: String?) { forcedSendName = name }
 
     private fun log(message: String) {
         Log.i(TAG, message)
@@ -179,6 +183,15 @@ class TransferRunner private constructor(context: Context) {
 
     // ── Thao tác transfer (blocking — UI gọi từ thread nền) ──────────────────
 
+    /** Tiến độ transfer realtime (tên file + byte đã gửi/nhận). */
+    fun progress(): TransferProgress? = try {
+        session?.progress()?.let {
+            TransferProgress(it.filename, it.sent.toLong(), it.total.toLong())
+        }
+    } catch (error: Exception) {
+        null
+    }
+
     /** Chờ 1 yêu cầu nhận file; `null` nếu hết thời gian. */
     fun awaitRequest(timeoutSecs: Long): IncomingInfo? = try {
         session?.nextRequest(timeoutSecs.toUInt())
@@ -299,6 +312,16 @@ class TransferRunner private constructor(context: Context) {
         }
     }
 
+    /** A (adb): chờ yêu cầu rồi từ chối — kiểm tra không byte nào được ghi. */
+    fun rejectIncoming() = executor.execute {
+        val request = awaitRequest(60)
+        if (request == null) return@execute log("REJECT: no incoming request")
+        val target = receiveTarget(request.filename)
+        log("REJECT: ${request.filename} before=${target.length()}")
+        rejectRequest(request.fileId, uniffi.vishare_ffi.RejectReasonFfi.DECLINED)
+        log("REJECT: after=${target.length()} (phải = 0)")
+    }
+
     /** Luồng headless: tự nhận 1 file vào thư mục app. */
     private fun autoReceive() {
         val request = awaitRequest(REQUEST_TIMEOUT_SEC) ?: return log("receive: no request")
@@ -312,7 +335,7 @@ class TransferRunner private constructor(context: Context) {
 
     /** Luồng headless: gửi file mẫu 1 MB (tạo nếu chưa có). */
     private fun autoSend() {
-        val source = File(appContext.getExternalFilesDir(null), "sample.bin")
+        val source = File(appContext.getExternalFilesDir(null), forcedSendName ?: "sample.bin")
         if (!source.exists()) {
             source.writeBytes(ByteArray(SAMPLE_SIZE) { (it % 251).toByte() })
             log("sample created: ${source.absolutePath} size=${source.length()}")
