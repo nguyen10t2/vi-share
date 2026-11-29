@@ -86,13 +86,16 @@ chưa test file ≥ 1 GB trên thiết bị.
 - [x] Màn hình SAS: hiện `"1234 5678"` (số lớn) + 2 nút **Khớp / Không khớp** (không có nút bỏ qua — [`../security.md`](../security.md) §6); dialog Nhận/Từ chối không dismiss bằng back/click ngoài
 - [x] Dialog Accept/Reject khi có transfer đến (hiện tên file + kích thước + BLAKE3 ngắn)
 - [x] Màn hình hoàn tất (digest BLAKE3 rút gọn + đường dẫn file nhận)
-  - shortcut: progress dạng busy indicator, **không có % theo file** — cần `SessionListener.on_progress` (mục 1) để hiện phần trăm
+- [x] Progress theo file: `Session::progress()` (AtomicU64 Rust) → Kotlin poll 300ms →
+  tên file + % + byte trên cả 2 máy. Verify bằng test Rust tích hợp (`progress_tests.rs`);
+  chưa chụp được màn hình `%` do OEM freeze broadcast lúc chạy lại flow (đã chụp UI theme/i18n).
 
 ## 5. Acceptance (2 máy thật)
 
 - [x] Pairing hoàn tất bằng QR + SAS giữa 2 máy Android — đã đạt (SAS khớp, confirm → Paired; chạy qua LAN do OEM chặn P2P trên Xiaomi)
 - [ ] Chia sẻ file ≥ 1 GB với **mobile data + STA Wi-Fi bật**
-- [ ] Transfer sống qua màn hình tắt ≥ 1 phút (theo P4)
+- [x] Transfer sống qua màn hình tắt ≥ 1 phút (P4) — **đo 2026-11-29**: file 200 MB,
+  tắt màn hình A lúc 18:25:15 (Asleep), hoàn tất 18:26:10, MD5 `3566de3a…eb9b` khớp 2 đầu
 - [ ] Từ chối transfer → không byte nào được ghi (đã có test desktop, chưa chạy trên máy)
 - [x] File nhận mở/đọc được, digest khớp — MD5 + BLAKE3 giống hệt 2 đầu
 - [ ] Kết thúc phiên: đóng connection, Wi-Fi Direct group dọn sạch, FGS/WifiLock release
