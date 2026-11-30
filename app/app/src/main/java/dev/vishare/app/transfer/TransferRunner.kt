@@ -1,14 +1,11 @@
 package dev.vishare.app.transfer
 
 import android.annotation.SuppressLint
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.net.wifi.p2p.WifiP2pConfig
 import android.os.Build
-import android.os.Environment
 import android.os.ParcelFileDescriptor
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import dev.vishare.app.TestConfig
@@ -52,8 +49,10 @@ class TransferRunner private constructor(context: Context) {
     var onLog: (String) -> Unit = {}
     var onInvitation: (payload: String, expiresInSecs: Long) -> Unit = { _, _ -> }
     var onSas: (String) -> Unit = {}
+
     /** Ghép nối thành công — kèm tên máy kia (từ HELLO) để UI hiện "Đã kết nối với X". */
     var onPaired: (peerName: String?) -> Unit = {}
+
     /** Lỗi luồng phải hiện cho người dùng — không chỉ nằm trong log. */
     var onProblem: (Problem) -> Unit = {}
 
@@ -82,14 +81,27 @@ class TransferRunner private constructor(context: Context) {
         }
     }
 
-    @Volatile private var session: Session? = null
-    @Volatile private var role: String? = null
-    @Volatile private var forcedAddress: String? = null
-    @Volatile private var forcedSendName: String? = null
-    @Volatile private var groupCredentials: GroupInfo? = null
-    @Volatile private var autoTransferRequested = false
+    @Volatile
+    private var session: Session? = null
+
+    @Volatile
+    private var role: String? = null
+
+    @Volatile
+    private var forcedAddress: String? = null
+
+    @Volatile
+    private var forcedSendName: String? = null
+
+    @Volatile
+    private var groupCredentials: GroupInfo? = null
+
+    @Volatile
+    private var autoTransferRequested = false
+
     /** Mã mời B đã quét — kiểm hạn lại trước khi connect (join group có thể lâu). */
-    @Volatile private var clientPayload: String? = null
+    @Volatile
+    private var clientPayload: String? = null
 
     private val appContext = context.applicationContext
 
@@ -208,41 +220,7 @@ class TransferRunner private constructor(context: Context) {
      *  gọi khi transfer xong (clear `IS_PENDING` trên Android 10+).
      *  shortcut: app bị kill giữa chừng thì row `IS_PENDING` còn lại do MediaStore tự dọn
      *  (hệ thống xoá pending item sau ~7 ngày); huỷ bình thường đã xoá ngay ở [TargetFd.discard]. */
-    fun prepareTarget(rawName: String): TargetFd {
-        val name = sanitizeFileName(rawName)
-        val resolver = appContext.contentResolver
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DEST_DIR")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)) {
-                "MediaStore insert thất bại"
-            }
-            val fd = requireNotNull(resolver.openFileDescriptor(uri, "w")).detachFd()
-            return TargetFd(
-                fd = fd,
-                // MediaStore tự đổi tên khi trùng ("big (2).bin") và chỉ chốt tên sau khi
-                // clear IS_PENDING → đọc lúc commit, không lúc insert.
-                path = { "$DEST_DIR/${displayName(resolver, uri) ?: name}" },
-                commit = {
-                    resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                },
-                discard = { resolver.delete(uri, null, null) },
-            )
-        }
-        // API 26–28: ghi thẳng vào Download/ViShare (cần WRITE_EXTERNAL_STORAGE).
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DEST_DIR)
-            .also { it.mkdirs() }
-        val file = File(dir, name)
-        return TargetFd(openTargetFd(file), path = { file.absolutePath }, commit = {}, discard = { file.delete() })
-    }
-
-    private fun displayName(resolver: android.content.ContentResolver, uri: Uri): String? =
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    fun prepareTarget(rawName: String): TargetFd = prepareTarget(appContext, rawName)
 
     // ── Thao tác transfer (blocking — UI gọi từ thread nền) ──────────────────
 
@@ -350,7 +328,7 @@ class TransferRunner private constructor(context: Context) {
             )
             session = active
             val info = active.invitationInfo()
-            log("INVITATION=${info.payload}")
+            log("INVITATION: ready")
             onInvitation(info.payload, info.expiresInSecs.toLong())
             executor.execute {
                 try {
@@ -465,13 +443,15 @@ class TransferRunner private constructor(context: Context) {
 
     companion object {
         private const val TAG = "ViShareTransfer"
+
         // Tên thiết bị = model máy để 2 bên phân biệt được nhau trên UI.
         private val DEVICE_NAME: String = Build.MODEL.ifBlank { "ViShare" }
         private const val ROLE_HOST = "host"
         private const val ROLE_CLIENT = "client"
         private const val SAMPLE_SIZE = 1_048_576
-        private const val DEST_DIR = "ViShare"
+
         private const val CREDENTIALS_WAIT_SEC = 2L
+
         /** Chờ thêm sau khi QR hết hạn — đủ để UI hiện "mã hết hạn" rồi người dùng tạo mã mới. */
         private const val ACCEPT_GRACE_SEC = 30uL
         private val CONFIRM_TIMEOUT_SEC = 120u
@@ -486,15 +466,6 @@ class TransferRunner private constructor(context: Context) {
     }
 }
 
-/** FD đích bàn giao cho Rust + đường dẫn hiển thị; [commit] chốt khi nhận xong,
- *  [discard] xoá file dở khi phiên bị huỷ giữa chừng. */
-data class TargetFd(
-    val fd: Int,
-    /** Đường dẫn hiển thị — gọi **sau** [commit] vì MediaStore chốt tên lúc đó. */
-    val path: () -> String,
-    val commit: () -> Unit,
-    val discard: () -> Unit,
-)
 
 /** Kết quả gửi — đủ cho UI hiện thông báo hoàn tất. */
 data class SendResult(val name: String, val size: Long)
@@ -504,7 +475,7 @@ internal fun openTargetFd(target: File): Int =
     ParcelFileDescriptor.open(
         target,
         ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or
-            ParcelFileDescriptor.MODE_TRUNCATE,
+                ParcelFileDescriptor.MODE_TRUNCATE,
     ).detachFd()
 
 /** Tên file an toàn: chỉ basename, chặn `..` và ký tự điều khiển. */
