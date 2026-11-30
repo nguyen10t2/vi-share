@@ -48,7 +48,7 @@ val buildRustArm64 by tasks.registering(Exec::class) {
     commandLine(
         "cargo", "ndk", "-t", "arm64-v8a",
         "-o", jniLibsDir.asFile.absolutePath,
-        "build", "-p", "vishare-ffi", "--lib",
+        "build", "-p", "vishare-ffi", "--lib", "--release",
     )
 }
 
@@ -57,7 +57,7 @@ val buildRustArmv7 by tasks.registering(Exec::class) {
     commandLine(
         "cargo", "ndk", "-t", "armeabi-v7a",
         "-o", jniLibsDir.asFile.absolutePath,
-        "build", "-p", "vishare-ffi", "--lib",
+        "build", "-p", "vishare-ffi", "--lib", "--release",
     )
 }
 
@@ -75,7 +75,7 @@ val generateUniffiBindings by tasks.registering(Exec::class) {
     commandLine(
         "cargo", "run", "-p", "vishare-ffi", "--features", "uniffi/cli",
         "--bin", "uniffi-bindgen", "--",
-        "generate", "--library", "target/$rustAndroidTriple/debug/libvishare_ffi.so",
+        "generate", "--library", "target/$rustAndroidTriple/release/libvishare_ffi.so",
         "--language", "kotlin",
         "--out-dir", kotlinSourcesDir.asFile.absolutePath,
     )
