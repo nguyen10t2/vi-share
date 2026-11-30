@@ -52,6 +52,19 @@ cd app
 
 Trên Windows dùng `gradlew.bat` thay `./gradlew`. APK debug nằm tại `app/app/build/outputs/apk/debug/app-debug.apk` tính từ gốc dự án.
 
+### APK release trên GitHub Actions
+
+Workflow `.github/workflows/android-release.yml` chạy khi push lên nhánh `main` hoặc chạy thủ công qua **Actions**. Sau khi build, ký và kiểm tra chữ ký, workflow tải APK lên artifact `ViShare-release-apk` trong lần chạy đó; workflow không tạo GitHub Release.
+
+Trong repository **Settings → Secrets and variables → Actions**, cấu hình các repository secret:
+
+- `ANDROID_KEYSTORE_BASE64`: nội dung file keystore release đã mã hóa Base64 một dòng (Linux: `base64 -w 0 release.jks`).
+- `ANDROID_KEYSTORE_PASSWORD`: mật khẩu keystore.
+- `ANDROID_KEY_ALIAS`: alias của khóa ký.
+- `ANDROID_KEY_PASSWORD`: mật khẩu khóa ký.
+
+Giữ keystore và mật khẩu ở nơi an toàn, không commit vào repository. Dùng cùng khóa cho các phiên bản tiếp theo để Android cho phép cập nhật ứng dụng; APK ký bằng khóa release khác khóa debug hiện cài có thể yêu cầu gỡ bản cũ, làm mất dữ liệu ứng dụng. Nếu thiếu secret, bước ký sẽ thất bại và không xuất artifact.
+
 Gradle tự chạy `cargo ndk` build `vishare-ffi` ở chế độ release cho cả hai ABI, sau đó chạy `uniffi-bindgen` từ thư viện arm64 để sinh Kotlin bindings trước `preBuild`. Thư viện `.so` được đưa vào `app/app/src/main/jniLibs/`, bindings vào `app/app/src/main/java/uniffi/`; cả hai là đầu ra sinh tự động và được gitignore. Do đó ngay cả build debug Android cũng cần Rust, cả hai target và NDK. Thiếu `ktlint` có thể tạo cảnh báo định dạng binding mà không làm build thất bại.
 
 ## Kiểm thử
