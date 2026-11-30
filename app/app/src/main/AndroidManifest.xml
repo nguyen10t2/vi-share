@@ -8,8 +8,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -32,7 +33,6 @@
         <activity
             android:name=".TransferActivity"
             android:exported="true"
-            android:label="@string/app_name"
             android:theme="@style/Theme.ViShare"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -57,10 +57,11 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Headless transfer MVP: điều khiển bằng adb, không cần UI -->
+        <!-- Headless transfer MVP: điều khiển bằng adb, không cần UI (dev-only) -->
         <receiver
             android:name=".transfer.TransferTriggerReceiver"
-            android:exported="true">
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
             <intent-filter>
                 <action android:name="dev.vishare.app.transfer.HOST" />
                 <action android:name="dev.vishare.app.transfer.LAN_HOST" />
@@ -75,7 +76,8 @@
 
         <receiver
             android:name=".smoke.TestTriggerReceiver"
-            android:exported="true">
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
             <intent-filter>
                 <action android:name="dev.vishare.app.smoke.START_SERVER" />
                 <action android:name="dev.vishare.app.smoke.START_CLIENT" />

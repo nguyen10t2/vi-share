@@ -34,6 +34,11 @@ android {
     buildFeatures {
         compose = true
     }
+
+    lint {
+        // Quy tắc trong lint.xml: bỏ code sinh (uniffi) + check "có phiên bản mới".
+        lintConfig = file("lint.xml")
+    }
 }
 
 // --- ViShare PoC: Rust FFI (cargo-ndk + uniffi-bindgen library mode) ---

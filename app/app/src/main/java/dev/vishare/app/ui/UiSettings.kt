@@ -1,6 +1,7 @@
 package dev.vishare.app.ui
 
 import android.content.Context
+import androidx.core.content.edit
 
 /** Chế độ giao diện — chỉ SÁNG/TỐI, mặc định TỐI (không theo hệ thống). */
 enum class ThemeMode { DARK, LIGHT }
@@ -25,10 +26,10 @@ class SettingsStore(context: Context) {
     )
 
     fun save(settings: UiSettings) {
-        prefs.edit()
-            .putString(KEY_THEME, settings.themeMode.name)
-            .putString(KEY_LANG, settings.language.name)
-            .apply()
+        prefs.edit {
+            putString(KEY_THEME, settings.themeMode.name)
+            putString(KEY_LANG, settings.language.name)
+        }
     }
 
     private inline fun <reified T : Enum<T>> enumOr(raw: String?, default: T): T =

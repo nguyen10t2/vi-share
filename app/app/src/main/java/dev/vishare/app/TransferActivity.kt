@@ -64,7 +64,13 @@ class TransferActivity : ComponentActivity() {
     }
 
     private fun requiredPermissions(): List<String> = buildList {
-        add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            // Android 12+ yêu cầu xin cả FINE + COARSE cùng nhau.
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
         add(Manifest.permission.CAMERA)
     }
 }

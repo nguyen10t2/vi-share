@@ -1,5 +1,6 @@
 package dev.vishare.app.p2p
 
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -17,7 +18,11 @@ import java.net.NetworkInterface
 /**
  * Điều khiển Wi-Fi Direct cho PoC: tạo nhóm (máy A), quét/kết nối (máy B),
  * theo dõi địa chỉ P2P của cả 2 phía (`docs/todos/p1-network-binding.md` §2).
+ *
+ * Quyền NEARBY_WIFI_DEVICES / ACCESS_FINE_LOCATION được xin lúc mở app ở
+ * `TransferActivity` — mọi lệnh P2P ở đây chỉ chạy sau khi đã có quyền.
  */
+@SuppressLint("MissingPermission")
 class P2pController(
     private val context: Context,
     private val log: (String) -> Unit,

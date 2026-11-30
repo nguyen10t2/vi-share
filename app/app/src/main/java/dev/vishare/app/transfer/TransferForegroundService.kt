@@ -7,7 +7,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -43,7 +42,7 @@ class TransferForegroundService : Service() {
         }
         if (wakeLock == null) {
             val power = applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG).also {
+            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dev.vishare.app:wakelock").also {
                 it.setReferenceCounted(false)
                 it.acquire(TRANSFER_TIMEOUT_MS)
             }
@@ -52,11 +51,10 @@ class TransferForegroundService : Service() {
 
     private fun notification(): Notification {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "ViShare", NotificationManager.IMPORTANCE_LOW),
-            )
-        }
+        // minSdk = 26 (O) nên channel luôn tạo được, không cần check SDK.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "ViShare", NotificationManager.IMPORTANCE_LOW),
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_transfer)
             .setContentTitle("ViShare")
@@ -84,11 +82,8 @@ class TransferForegroundService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, TransferForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            // minSdk = 26 (O) → luôn dùng startForegroundService.
+            context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {

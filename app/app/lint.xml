@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!--
+      Code sinh tự động (uniffi binding): runtime đã có fallback an toàn
+      (java.lang.ref.Cleaner nếu có, không thì UniffiJnaCleaner) — lint không hiểu
+      reflection guard nên báo NewApi sai. Không lint code sinh.
+    -->
+    <!-- Thông tin "có phiên bản mới" — không phải lỗi code, để lại sẽ ồn vô ích. -->
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <!-- 16KB alignment: lỗi của lib ngoài (JNA), không sửa từ app được. -->
+    <issue id="Aligned16KB" severity="ignore" />
+    <!-- JNA phải dùng @aar (chứa native .so) — accessor version catalog không diễn đạt @aar. -->
+    <issue id="UseTomlInstead" severity="ignore" />
+    <!--
+      uniffi binding (code sinh): java.lang.ref.Cleaner chỉ dùng qua reflection +
+      fallback JNA nên an toàn Android < 13 — lint không hiểu guard nên báo NewApi sai.
+      Đường dẫn chính xác (không glob) để không làm lint quét tràn gây LintError.
+    -->
+    <issue id="NewApi">
+        <ignore path="src/main/java/uniffi/vishare_ffi/vishare_ffi.kt" />
+    </issue>
+</lint>
