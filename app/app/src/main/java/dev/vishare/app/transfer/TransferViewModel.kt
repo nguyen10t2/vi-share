@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import uniffi.vishare_ffi.ProgressInfo
 import uniffi.vishare_ffi.SessionState
@@ -43,6 +45,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     private var pollJob: Job? = null
     private var hostRetryJob: Job? = null
+    /** Giữ cho việc gửi tuần tự — file mới chờ file cũ xong. */
+    private val sendMutex = Mutex()
     private val nextKey = AtomicLong(0)
     private val accepting = ConcurrentHashMap.newKeySet<ULong>()
     private val pendingTargets = ConcurrentHashMap<ULong, TargetFd>()
@@ -118,20 +122,30 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         val name = queryName(uri)
         val size = querySize(uri)
         val key = nextKey.incrementAndGet()
-        activeKey = key
-        transferStart = System.currentTimeMillis()
-        lastSent = 0
-        lastSentAt = 0
-        _state.update { it.copy(transfers = it.transfers + TransferItem(key, name, size, outgoing = true, status = TransferStatus.Sending)) }
+        // Xếp hàng tuần tự: file mới chờ file cũ xong (không đè tiến độ, không mất file).
+        _state.update {
+            it.copy(transfers = it.transfers + TransferItem(key, name, size, outgoing = true, status = TransferStatus.Queued))
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val sent = runner.sendUri(uri)
-            activeKey = null
-            _state.update { s ->
-                s.copy(transfers = s.transfers.map {
-                    if (it.key != key) it
-                    else if (sent == null) it.copy(status = TransferStatus.Failed, error = "Không gửi được file")
-                    else it.copy(status = TransferStatus.Done, name = sent.name, size = sent.size)
-                })
+            sendMutex.withLock {
+                activeKey = key
+                transferStart = System.currentTimeMillis()
+                lastSent = 0
+                lastSentAt = 0
+                _state.update { s ->
+                    s.copy(transfers = s.transfers.map {
+                        if (it.key == key) it.copy(status = TransferStatus.Sending) else it
+                    })
+                }
+                val sent = runner.sendUri(uri)
+                activeKey = null
+                _state.update { s ->
+                    s.copy(transfers = s.transfers.map {
+                        if (it.key != key) it
+                        else if (sent == null) it.copy(status = TransferStatus.Failed, error = "Không gửi được file")
+                        else it.copy(status = TransferStatus.Done, name = sent.name, size = sent.size)
+                    })
+                }
             }
         }
     }

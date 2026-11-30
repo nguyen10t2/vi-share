@@ -6,7 +6,7 @@ import android.net.Uri
 enum class Phase { Idle, Hosting, Connecting, Connected }
 
 /** Trạng thái một file trong feed — hiện chung cho cả 2 chiều gửi/nhận. */
-enum class TransferStatus { Sending, Receiving, Done, Failed }
+enum class TransferStatus { Queued, Sending, Receiving, Done, Failed }
 
 /**
  * Một mục trong feed truyền file (2 chiều). `outgoing = true` là mình gửi,

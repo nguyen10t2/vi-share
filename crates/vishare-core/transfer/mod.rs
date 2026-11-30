@@ -10,7 +10,6 @@ pub use error::TransferError;
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +17,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use quinn::{Connection, RecvStream, SendStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -258,7 +258,7 @@ impl Sender {
         &self,
         file_id: u64,
         filename: String,
-        mut file: File,
+        file: File,
     ) -> Result<Completed, TransferError> {
         if !protocol::is_safe_filename(&filename) {
             return Err(TransferError::InvalidFilename(filename));
@@ -266,6 +266,8 @@ impl Sender {
         let size = file.metadata()?.len();
         self.progress.begin(&filename, size);
         // Không hash trước: hash trong lúc gửi (file chỉ đọc 1 lần, không chặn truyền).
+        // I/O async (tokio::fs) để không chặn worker — đọc chunk nào gửi chunk đấy.
+        let mut file = tokio::fs::File::from_std(file);
 
         let mut responses = self.control.register(file_id);
         let cancel = self.control.register_cancel(file_id);
@@ -314,7 +316,7 @@ impl Sender {
             if cancel.load(Ordering::Relaxed) {
                 return Err(TransferError::Cancelled);
             }
-            let read = file.read(&mut buffer)?;
+            let read = file.read(&mut buffer).await?;
             if read == 0 {
                 break;
             }
@@ -604,7 +606,7 @@ async fn receive_one(
         .map_err(|_| TransferError::Timeout(RESPONSE_TIMEOUT))?
         .ok_or(TransferError::Closed)?;
 
-    let mut file = open_target(&target)?;
+    let mut file = tokio::fs::File::from_std(open_target(&target)?);
     progress.begin(&incoming.filename, incoming.size);
     let mut hasher = blake3::Hasher::new();
     let mut written = 0u64;
@@ -629,7 +631,7 @@ async fn receive_one(
                     });
                 }
                 hasher.update(&buffer[..read]);
-                file.write_all(&buffer[..read])?;
+                file.write_all(&buffer[..read]).await?;
                 progress.add(read as u64);
             }
         }
@@ -641,7 +643,7 @@ async fn receive_one(
             actual: written,
         });
     }
-    file.flush()?;
+    file.flush().await?;
 
     let actual = *hasher.finalize().as_bytes();
 

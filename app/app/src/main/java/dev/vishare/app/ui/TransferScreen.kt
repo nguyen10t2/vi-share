@@ -337,6 +337,7 @@ private fun FeedSection(state: TransferUiState, strings: Strings) {
 private fun TransferRow(item: TransferItem, strings: Strings) {
     val context = LocalContext.current
     val statusText = when (item.status) {
+        TransferStatus.Queued -> strings.statusQueued
         TransferStatus.Sending -> strings.statusSending
         TransferStatus.Receiving -> strings.statusReceiving
         TransferStatus.Done -> if (item.outgoing) strings.statusSent else strings.statusReceived
