@@ -166,21 +166,14 @@ class P2pController(
             if (group == null) return@requestGroupInfo
             log("P2P iface=${group.`interface`}")
             p2pInterfaceName = group.`interface`
-            val iface = NetworkInterface.getByName(group.`interface`)
-            var local: Inet4Address? = null
-            if (iface != null) {
-                val addresses = iface.inetAddresses
-                while (addresses.hasMoreElements()) {
-                    val address = addresses.nextElement()
-                    if (address is Inet4Address) {
-                        local = address
-                        break
-                    }
-                }
-            }
-            localP2pAddress = local
+            val fromInterface = firstIpv4(group.`interface`)
+            // Máy chủ (GO): groupOwnerAddress là địa chỉ của chính máy này, framework set
+            // sẵn khi nhóm hình thành — không đua như soi NetworkInterface ngay lúc đó
+            // (trước đây local=null → hostSession bỏ qua → không sinh được QR).
+            localP2pAddress =
+                if (info.isGroupOwner) info.groupOwnerAddress ?: fromInterface else fromInterface
             if (info.isGroupOwner) {
-                log("GO local address=${local?.hostAddress}")
+                log("GO local address=${localP2pAddress?.hostAddress}")
                 onGroupFormed?.invoke()
             } else {
                 targetAddress = info.groupOwnerAddress
@@ -189,6 +182,17 @@ class P2pController(
             }
             inventoryNetworks()
         }
+    }
+
+    /** IPv4 đầu tiên của interface (null nếu chưa có / interface chưa lên). */
+    private fun firstIpv4(ifaceName: String?): Inet4Address? {
+        val iface = ifaceName?.let { NetworkInterface.getByName(it) } ?: return null
+        val addresses = iface.inetAddresses
+        while (addresses.hasMoreElements()) {
+            val address = addresses.nextElement()
+            if (address is Inet4Address) return address
+        }
+        return null
     }
 
     private fun connectivityManager() =
