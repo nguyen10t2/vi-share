@@ -24,6 +24,7 @@ fn invite_network_carries_group_credentials() {
         "A".into(),
         Some("DIRECT-test-group".into()),
         Some("s3cretPass".into()),
+        Some(5240),
     )
     .unwrap();
 
@@ -31,6 +32,7 @@ fn invite_network_carries_group_credentials() {
     let network = client.invite_network().expect("payload phải có ssid/pass");
     assert_eq!(network.group_ssid.as_deref(), Some("DIRECT-test-group"));
     assert_eq!(network.group_passphrase.as_deref(), Some("s3cretPass"));
+    assert_eq!(network.group_band, Some(BandFfi::FiveGhz));
     // Máy A không có gì để join — không được trả về thông tin mạng.
     assert!(host.invite_network().is_none());
 }
@@ -51,7 +53,8 @@ fn paired_sessions() -> (Arc<Session>, Arc<Session>, PathBuf) {
     let dir = temp_dir();
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let fd = socket.into_raw_fd();
-    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into(), None, None).unwrap();
+    let host =
+        Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into(), None, None, None).unwrap();
     let payload = host.invitation_payload().unwrap();
     assert!(payload.starts_with("vishare-pair.v1?"), "{payload}");
 
@@ -150,7 +153,8 @@ fn close_during_accept_unblocks_the_host() {
     let dir = temp_dir();
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let fd = socket.into_raw_fd();
-    let host = Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into(), None, None).unwrap();
+    let host =
+        Session::host_from_fd(fd, Some("127.0.0.1".into()), "A".into(), None, None, None).unwrap();
 
     let host_thread = {
         let host = Arc::clone(&host);

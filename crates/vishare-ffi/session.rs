@@ -18,7 +18,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::Mutex as AsyncMutex;
 
 use vishare_core::identity::hex;
-use vishare_core::pairing::qr::{self, Invitation};
+use vishare_core::pairing::qr::{self, GroupCredentials, Invitation, LinkBand};
 use vishare_core::pairing::{ClientSession, HostSession};
 use vishare_core::protocol::RejectReason;
 use vishare_core::transfer::{self, Completed, Decision, IncomingFile, Receiver, Sender, Target};
@@ -48,6 +48,27 @@ pub struct ProgressInfo {
 pub struct InviteNetwork {
     pub group_ssid: Option<String>,
     pub group_passphrase: Option<String>,
+    /// Băng tần nhóm (nếu biết) — Kotlin giới hạn quét đúng băng khi join.
+    pub group_band: Option<BandFfi>,
+}
+
+/// Băng tần P2P — Kotlin map sang `WifiP2pConfig.GROUP_OWNER_BAND_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[allow(clippy::enum_variant_names)] // tên băng tần Wi-Fi chuẩn (2.4/5/6 GHz)
+pub enum BandFfi {
+    TwoGhz,
+    FiveGhz,
+    SixGhz,
+}
+
+impl From<LinkBand> for BandFfi {
+    fn from(band: LinkBand) -> Self {
+        match band {
+            LinkBand::TwoGhz => Self::TwoGhz,
+            LinkBand::FiveGhz => Self::FiveGhz,
+            LinkBand::SixGhz => Self::SixGhz,
+        }
+    }
 }
 
 /// Toàn bộ trạng thái cho UI trong 1 lần gọi — thay cho nhiều luồng poll.
@@ -221,6 +242,7 @@ impl Session {
         device_name: String,
         group_ssid: Option<String>,
         group_passphrase: Option<String>,
+        group_frequency_mhz: Option<u32>,
     ) -> Result<Arc<Self>, FfiError> {
         let advertise = match advertise_ip.as_deref() {
             None | Some("") => None,
@@ -229,11 +251,22 @@ impl Session {
                     .map_err(|_| FfiError::InvalidArgument(format!("IP không hợp lệ: {ip}")))?,
             ),
         };
-        let credentials = match (group_ssid.as_deref(), group_passphrase.as_deref()) {
+        let frequency = group_frequency_mhz.filter(|mhz| *mhz > 0);
+        let band = frequency.and_then(LinkBand::from_frequency_mhz);
+        let credentials = match (group_ssid, group_passphrase) {
             (Some(ssid), Some(pass)) if !ssid.is_empty() && !pass.is_empty() => {
-                Some((ssid.to_owned(), pass.to_owned()))
+                Some(GroupCredentials {
+                    ssid,
+                    passphrase: pass,
+                    band,
+                })
             }
-            (None, None) => None,
+            (None, None) if frequency.is_none() => None,
+            (None, None) => {
+                return Err(FfiError::InvalidArgument(
+                    "tần số nhóm cần đi cùng ssid/passphrase".into(),
+                ));
+            }
             _ => {
                 return Err(FfiError::InvalidArgument(
                     "ssid/passphrase phải đi cùng nhau".into(),
@@ -342,6 +375,7 @@ impl Session {
                 Some(Pairing::ClientReady { invitation, .. }) => Some(InviteNetwork {
                     group_ssid: invitation.ssid.clone(),
                     group_passphrase: invitation.passphrase.clone(),
+                    group_band: invitation.band.map(BandFfi::from),
                 }),
                 _ => None,
             }

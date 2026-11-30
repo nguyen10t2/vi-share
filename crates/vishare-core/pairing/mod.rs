@@ -11,7 +11,7 @@ pub mod state;
 mod tests;
 
 pub use error::SasError;
-pub use qr::{Invitation, QrError};
+pub use qr::{GroupCredentials, Invitation, LinkBand, QrError};
 pub use sas::{NONCE_LEN, SAS_LABEL, SAS_OUTPUT_LEN, SID_LEN};
 pub use session::{ClientSession, HostSession, SessionError};
 pub use state::{PairingState, PairingStateError, Role, StateMachine};

@@ -10,6 +10,52 @@ use crate::identity;
 pub const QR_PREFIX: &str = "vishare-pair.v1";
 pub const QR_TTL: Duration = Duration::from_secs(120);
 
+/// Băng tần của nhóm P2P — B join thẳng đúng băng, khỏi quét cả 2.4/5/6 GHz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkBand {
+    TwoGhz,
+    FiveGhz,
+    SixGhz,
+}
+
+impl LinkBand {
+    /// Giá trị trên QR (`band=2|5|6`).
+    pub fn code(self) -> u8 {
+        match self {
+            Self::TwoGhz => 2,
+            Self::FiveGhz => 5,
+            Self::SixGhz => 6,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            2 => Some(Self::TwoGhz),
+            5 => Some(Self::FiveGhz),
+            6 => Some(Self::SixGhz),
+            _ => None,
+        }
+    }
+
+    /// Băng từ tần số trung tâm (MHz) của nhóm do hệ điều hành báo về.
+    pub fn from_frequency_mhz(mhz: u32) -> Option<Self> {
+        match mhz {
+            2400..=2500 => Some(Self::TwoGhz),
+            4900..=5925 => Some(Self::FiveGhz),
+            5945..=7125 => Some(Self::SixGhz),
+            _ => None,
+        }
+    }
+}
+
+/// Thông tin nhóm P2P máy A nhúng vào lời mời để B join-by-credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupCredentials {
+    pub ssid: String,
+    pub passphrase: String,
+    pub band: Option<LinkBand>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invitation {
     pub sid: [u8; SID_LEN],
@@ -20,6 +66,8 @@ pub struct Invitation {
     /// Tuỳ chọn: thông tin nhóm Wi-Fi Direct để B join thẳng không cần discovery.
     pub ssid: Option<String>,
     pub passphrase: Option<String>,
+    /// Băng tần nhóm P2P (nếu biết) — B giới hạn quét đúng băng.
+    pub band: Option<LinkBand>,
 }
 
 impl Invitation {
@@ -33,13 +81,20 @@ impl Invitation {
             expires_at: unix_now().saturating_add(QR_TTL.as_secs()),
             ssid: None,
             passphrase: None,
+            band: None,
         })
     }
 
     /// Gắn thông tin nhóm P2P vào lời mời — B join-by-credentials không cần discovery.
-    pub fn with_group_credentials(mut self, ssid: &str, passphrase: &str) -> Self {
+    pub fn with_group_credentials(
+        mut self,
+        ssid: &str,
+        passphrase: &str,
+        band: Option<LinkBand>,
+    ) -> Self {
         self.ssid = Some(ssid.to_owned());
         self.passphrase = Some(passphrase.to_owned());
+        self.band = band;
         self
     }
 
@@ -60,6 +115,9 @@ impl Invitation {
                 b64url_encode(pass.as_bytes()),
             ));
         }
+        if let Some(band) = self.band {
+            payload.push_str(&format!("&band={}", band.code()));
+        }
         payload
     }
 
@@ -77,6 +135,7 @@ impl Invitation {
         let mut exp = None;
         let mut ssid = None;
         let mut pass = None;
+        let mut band = None;
         for field in query.split('&') {
             let (key, value) = field.split_once('=').ok_or(QrError::Malformed)?;
             match key {
@@ -88,6 +147,7 @@ impl Invitation {
                 "exp" => exp = Some(value),
                 "ssid" => ssid = Some(value),
                 "pass" => pass = Some(value),
+                "band" => band = Some(value),
                 _ => return Err(QrError::UnknownField(key.to_owned())),
             }
         }
@@ -123,6 +183,13 @@ impl Invitation {
         };
         let ssid = decoded_string(ssid)?;
         let passphrase = decoded_string(pass)?;
+        let band = match band {
+            None => None,
+            Some(raw) => {
+                let code: u8 = raw.parse().map_err(|_| QrError::Malformed)?;
+                Some(LinkBand::from_code(code).ok_or(QrError::Malformed)?)
+            }
+        };
 
         Ok(Self {
             sid,
@@ -132,6 +199,7 @@ impl Invitation {
             expires_at,
             ssid,
             passphrase,
+            band,
         })
     }
 }

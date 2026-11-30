@@ -6,13 +6,16 @@
 
 ## 1. Hiện trạng (đã làm)
 
-App hiện dùng **Wi-Fi Direct (P2P)**: máy A `createGroup()` làm GO, máy B
-`joinByCredentials()` (ssid/pass nằm trong mã mời QR). Truyền qua QUIC + TLS trên
-địa chỉ `192.168.49.1` của GO.
+App dùng **Wi-Fi Direct (P2P)**: máy A `createGroup()` làm GO, máy B
+`joinByCredentials()` (ssid/pass/băng nằm trong mã mời QR). Truyền qua QUIC + TLS
+trên địa chỉ `192.168.49.1` của GO. Từ v0.4.0 máy A **ép nhóm lên 5 GHz** khi máy
+hỗ trợ (fallback 2.4 GHz), nên không cần Wi-Fi ngoài mà vẫn có băng thông cao.
 
-- **Tốc độ đo được**: ~3.6–5 MB/s (file 200 MB, màn hình tắt).
-- **Giới hạn**: băng **2.4 GHz** — Wi-Fi Direct 2.4 thực tế chỉ ~2.5–5 MB/s.
+- **Tốc độ đo được (2.4 GHz)**: ~3.6–5 MB/s (file 200 MB, màn hình tắt).
+- **Giới hạn cũ**: băng **2.4 GHz** — Wi-Fi Direct 2.4 thực tế chỉ ~2.5–5 MB/s.
   Radio đã bão hòa → **song song/multi-stream 1 file không nhanh hơn**.
+- **5 GHz**: nhóm hình thành ở 5765 MHz trên OPPO PLD110; đo 2 máy thật được
+  **~25.6 MB/s** với file 200 MB — nhanh hơn ~5–7 lần so với 2.4 GHz.
 
 ## 2. Các công nghệ tạo LAN P2P giữa 2 điện thoại (không cần Wi-Fi ngoài)
 
@@ -83,14 +86,33 @@ flavor. Truyền qua **HTTP server** (`ServerSocket` + thread pool, port 2999).
 
 ## 6. Lộ trình đề xuất (dần dần bỏ Wi-Fi ngoài)
 
-1. **Đo băng tần nhóm P2P hiện tại** — đọc operating frequency của nhóm; kiểm
-   tra trên máy thật băng nào (2.4 hay 5) và có ép được không.
-2. **Thử LocalOnlyHotspot** như 1 phương án kết nối thay thế/so sánh tốc độ với
-   Wi-Fi Direct (đo 2 máy thật).
-3. **Ưu tiên 5 GHz** nếu hệ thống cho (chọn GO 5 GHz-capable, hoặc hotspot 5 GHz).
-4. **Thêm Wi-Fi Aware** (fallback khi Direct/Hotspot không có).
-5. **BLE trao đổi credentials** (bỏ QR — chỉ chạm để kết nối).
-6. Giữ QUIC + TLS + SAS ở tầng truyền — không đổi.
+1. ✅ **Đo băng tần nhóm P2P** — Rust/Kotlin giờ log `WifiP2pGroup.frequency` ở cả 2 phía.
+2. ✅ **Ưu tiên 5 GHz** — máy A tạo nhóm bằng `WifiP2pConfig` + `GROUP_OWNER_BAND_5GHZ`
+   (API 29+), fallback AUTO rồi `createGroup` mặc định. Không cần Wi-Fi ngoài.
+3. ✅ **Máy B join đúng băng** — QR mang `band=5` (Rust), B đặt băng khi join,
+   thất bại thì tự thử AUTO.
+4. ⏸ **LocalOnlyHotspot** — chưa làm: cần 1 tap "Connect?" hệ thống + nhiều code
+   joiner (`WifiNetworkSpecifier`/`bindProcessToNetwork`); chỉ thêm khi 5 GHz
+   Wi-Fi Direct không đủ.
+5. ⏸ **Wi-Fi Aware** — chưa làm: cần Android 8+ và hardware hỗ trợ; là fallback
+   kết nối, không tăng tốc so với 5 GHz.
+6. ⏸ **BLE trao đổi credentials** — chưa làm: chỉ bỏ bước quét QR, không ảnh hưởng tốc độ.
+7. ✅ **Giữ QUIC + TLS + SAS** — không đổi tầng truyền.
+
+### Đã triển khai (v0.4.0)
+
+- **Rust** (`crates/vishare-core/pairing/qr.rs`): `LinkBand`, `GroupCredentials`,
+  field `band` trong `Invitation` (`&band=2|5|6`); `InviteNetwork.group_band` qua FFI.
+  Có test roundtrip + map tần số → băng.
+- **Kotlin** (`P2pController`): tạo nhóm 5 GHz với SSID/pass tự sinh, fallback
+  AUTO → mặc định; join theo băng trong QR (fallback AUTO); đưa **tần số thô** của
+  nhóm sang Rust để Rust tự suy ra băng, Kotlin không lặp lại logic map.
+- **Đo trên OPPO PLD110 (Android 16)**: nhóm hình thành ở **5765 MHz (5 GHz)**,
+  QR có `&band=5`.
+- **Đo 2 máy thật (OPPO GO ↔ vivo V2361A, file 200 MB)**: **~25.6 MB/s**
+  (209.7 MB trong ~8.2 s), so với ~3.6–5 MB/s trên 2.4 GHz — nhanh hơn ~5–7 lần.
+  BLAKE3 hai phía khớp, không đổi QUIC/TLS/SAS.
+
 
 ## 7. Rủi ro / tradeoff
 

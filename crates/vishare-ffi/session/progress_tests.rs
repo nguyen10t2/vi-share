@@ -18,6 +18,7 @@ fn progress_reports_bytes_during_transfer() {
         "A".into(),
         None,
         None,
+        None,
     )
     .unwrap();
     let payload = host.invitation_payload().unwrap();
@@ -78,6 +79,7 @@ fn snapshot_drives_the_whole_ui_flow() {
         socket.into_raw_fd(),
         Some("127.0.0.1".into()),
         "A".into(),
+        None,
         None,
         None,
     )

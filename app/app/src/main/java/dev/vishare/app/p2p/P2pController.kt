@@ -11,9 +11,11 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import androidx.annotation.RequiresApi
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.security.SecureRandom
 
 /**
  * Điều khiển Wi-Fi Direct cho PoC: tạo nhóm (máy A), quét/kết nối (máy B),
@@ -93,9 +95,55 @@ class P2pController(
         channel?.let { manager.stopPeerDiscovery(it, null) }
     }
 
-    /** A: tạo nhóm autonomous (A làm GO). */
+    /** A: tạo nhóm P2P. Ưu tiên 5 GHz (nhanh hơn hẳn 2.4 GHz), fallback AUTO rồi mặc định. */
     fun createGroup() {
-        manager.createGroup(channel, listener("createGroup"))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // API < 29 không chọn được băng — hệ thống tự quyết.
+            manager.createGroup(channel, listener("createGroup"))
+            return
+        }
+        val (ssid, passphrase) = randomGroupCredentials()
+        createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
+            log("createGroup: 5 GHz thất bại — thử AUTO")
+            createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_AUTO) {
+                log("createGroup: AUTO thất bại — dùng createGroup mặc định")
+                manager.createGroup(channel, listener("createGroup"))
+            }
+        }
+    }
+
+    /** `createGroup` có SSID/pass tự sinh + băng chỉ định; thất bại gọi [onFailure]. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun createGroupWithBand(
+        ssid: String,
+        passphrase: String,
+        band: Int,
+        onFailure: () -> Unit,
+    ) {
+        val config = WifiP2pConfig.Builder()
+            .setNetworkName(ssid)
+            .setPassphrase(passphrase)
+            .setGroupOperatingBand(band)
+            .build()
+        val active = channel ?: return log("createGroup: chưa có channel")
+        manager.createGroup(active, config, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() = log("createGroup(band=$band): success")
+
+            override fun onFailure(reason: Int) {
+                log("createGroup(band=$band): failed=$reason")
+                onFailure()
+            }
+        })
+    }
+
+    /** SSID/pass P2P hợp lệ (SSID bắt đầu `DIRECT-xy`, pass 8–63 ASCII). */
+    private fun randomGroupCredentials(): Pair<String, String> {
+        val random = SecureRandom()
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        fun token(length: Int) = buildString {
+            repeat(length) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+        return "DIRECT-VS-${token(6)}" to token(16)
     }
 
     fun removeGroup() {
@@ -140,24 +188,40 @@ class P2pController(
     }
 
     /** B join thẳng vào group đã biết SSID/passphrase (API 29+) — dự phòng khi discovery OEM chặn. */
-    fun joinByCredentials(ssid: String, passphrase: String) {
+    fun joinByCredentials(ssid: String, passphrase: String, band: Int?) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return log("joinByCredentials: cần Android 10+")
         }
-        val config = WifiP2pConfig.Builder()
+        val builder = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(passphrase)
-            .build()
-        manager.connect(channel, config, listener("joinByCredentials"))
+        // Biết băng từ QR thì chỉ quét đúng băng — join nhanh, ít nhiễu.
+        if (band != null) builder.setGroupOperatingBand(band)
+        manager.connect(channel, builder.build(), object : WifiP2pManager.ActionListener {
+            override fun onSuccess() = log("joinByCredentials(band=${band ?: "auto"}): success")
+
+            override fun onFailure(reason: Int) {
+                log("joinByCredentials(band=${band ?: "auto"}): failed=$reason")
+                // OEM từ chối tham số băng → thử lại để hệ thống tự quét mọi băng.
+                if (band != null) {
+                    log("joinByCredentials: thử lại AUTO")
+                    joinByCredentials(ssid, passphrase, null)
+                }
+            }
+        })
     }
 
-    /** A: trả SSID/passphrase group hiện tại để máy B join-by-credentials. */
-    fun requestGroupCredentials(onResult: (String, String) -> Unit) {
+    /** A: trả SSID/passphrase/tần số của group hiện tại; Rust suy ra băng cho QR. */
+    fun requestGroupCredentials(onResult: (GroupInfo) -> Unit) {
         manager.requestGroupInfo(channel) { group ->
             if (group == null) return@requestGroupInfo // chưa có group — bỏ qua
             val ssid = group.networkName
             val passphrase = group.passphrase
-            if (!ssid.isNullOrEmpty() && !passphrase.isNullOrEmpty()) onResult(ssid, passphrase)
+            if (!ssid.isNullOrEmpty() && !passphrase.isNullOrEmpty()) {
+                val frequency = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) group.frequency else 0
+                log("group: ssid=$ssid freq=${frequency}MHz")
+                onResult(GroupInfo(ssid, passphrase, frequency))
+            }
         }
     }
 
@@ -186,6 +250,9 @@ class P2pController(
             if (group == null) return@requestGroupInfo
             log("P2P iface=${group.`interface`}")
             p2pInterfaceName = group.`interface`
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                log("P2P freq=${group.frequency}MHz")
+            }
             val fromInterface = firstIpv4(group.`interface`)
             // Máy chủ (GO): groupOwnerAddress là địa chỉ của chính máy này, framework set
             // sẵn khi nhóm hình thành — không đua như soi NetworkInterface ngay lúc đó
@@ -228,3 +295,6 @@ class P2pController(
         }
     }
 }
+
+/** Nhóm P2P A đang phát: B join thẳng bằng ssid/pass; [frequencyMhz] để Rust suy ra băng. */
+data class GroupInfo(val ssid: String, val passphrase: String, val frequencyMhz: Int)

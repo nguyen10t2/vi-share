@@ -7,7 +7,7 @@ use std::time::Duration;
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
 
 use super::sas::{self, SAS_OUTPUT_LEN};
-use super::{ClientSession, HostSession, Invitation, QrError};
+use super::{ClientSession, HostSession, Invitation, LinkBand, QrError};
 use crate::transfer::{Decision, Receiver, Sender, Target};
 use crate::transport::config;
 
@@ -124,13 +124,18 @@ async fn mitm_two_sessions_yield_different_sas() {
 
 #[test]
 fn qr_roundtrip_with_optional_group_credentials() {
-    let invitation =
-        sample_invitation().with_group_credentials("DIRECT-ab-vivo Y02", "p@ss word&+");
+    let invitation = sample_invitation().with_group_credentials(
+        "DIRECT-ab-vivo Y02",
+        "p@ss word&+",
+        Some(LinkBand::FiveGhz),
+    );
     let encoded = invitation.encode();
     assert!(encoded.contains("&ssid=") && encoded.contains("&pass="));
+    assert!(encoded.ends_with("&band=5"));
     let decoded = Invitation::decode(&encoded, 0).unwrap();
     assert_eq!(decoded.ssid.as_deref(), Some("DIRECT-ab-vivo Y02"));
     assert_eq!(decoded.passphrase.as_deref(), Some("p@ss word&+"));
+    assert_eq!(decoded.band, Some(LinkBand::FiveGhz));
     assert_eq!(decoded.addr, invitation.addr);
     assert_eq!(decoded.fingerprint, invitation.fingerprint);
 }
@@ -139,7 +144,25 @@ fn qr_roundtrip_with_optional_group_credentials() {
 fn qr_without_credentials_stays_compatible() {
     let encoded = sample_invitation().encode();
     assert!(!encoded.contains("ssid="));
+    assert!(!encoded.contains("band="));
     assert_eq!(Invitation::decode(&encoded, 0).unwrap().ssid, None);
+}
+
+#[test]
+fn link_band_maps_from_group_frequency() {
+    assert_eq!(LinkBand::from_frequency_mhz(2412), Some(LinkBand::TwoGhz));
+    assert_eq!(LinkBand::from_frequency_mhz(5180), Some(LinkBand::FiveGhz));
+    assert_eq!(LinkBand::from_frequency_mhz(5955), Some(LinkBand::SixGhz));
+    assert_eq!(LinkBand::from_frequency_mhz(0), None);
+    assert_eq!(LinkBand::from_code(5), Some(LinkBand::FiveGhz));
+    assert_eq!(LinkBand::from_code(7), None);
+}
+
+#[test]
+fn qr_rejects_unknown_band() {
+    let mut payload = sample_invitation().encode();
+    payload.push_str("&band=9");
+    assert_eq!(Invitation::decode(&payload, 0), Err(QrError::Malformed));
 }
 
 fn sample_invitation() -> Invitation {
@@ -151,6 +174,7 @@ fn sample_invitation() -> Invitation {
         expires_at: 2_000_000_000,
         ssid: None,
         passphrase: None,
+        band: None,
     }
 }
 

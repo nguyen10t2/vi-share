@@ -1,8 +1,10 @@
 package dev.vishare.app.transfer
 
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.net.wifi.p2p.WifiP2pConfig
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -10,8 +12,10 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import dev.vishare.app.TestConfig
+import dev.vishare.app.p2p.GroupInfo
 import dev.vishare.app.p2p.P2pController
 import dev.vishare.app.smoke.FdHandover
+import uniffi.vishare_ffi.BandFfi
 import uniffi.vishare_ffi.CompletedInfo
 import uniffi.vishare_ffi.IncomingInfo
 import uniffi.vishare_ffi.RejectReasonFfi
@@ -55,8 +59,8 @@ class TransferRunner private constructor(context: Context) {
         it.onGroupFormed = {
             if (started.compareAndSet(false, true)) {
                 val ready = CountDownLatch(1)
-                it.requestGroupCredentials { ssid, pass ->
-                    groupCredentials = ssid to pass
+                it.requestGroupCredentials { group ->
+                    groupCredentials = group
                     ready.countDown()
                 }
                 executor.execute {
@@ -77,7 +81,7 @@ class TransferRunner private constructor(context: Context) {
     @Volatile private var role: String? = null
     @Volatile private var forcedAddress: String? = null
     @Volatile private var forcedSendName: String? = null
-    @Volatile private var groupCredentials: Pair<String, String>? = null
+    @Volatile private var groupCredentials: GroupInfo? = null
     @Volatile private var autoTransferRequested = false
 
     private val appContext = context.applicationContext
@@ -112,7 +116,7 @@ class TransferRunner private constructor(context: Context) {
     fun host() {
         closeSession()
         role = ROLE_HOST
-        p2p.requestGroupCredentials { ssid, pass -> groupCredentials = ssid to pass }
+        p2p.requestGroupCredentials { group -> groupCredentials = group }
         // Dọn nhóm cũ (nếu còn) để createGroup không fail "already exists" → không sinh QR.
         p2p.removeGroup()
         p2p.createGroup()
@@ -142,9 +146,10 @@ class TransferRunner private constructor(context: Context) {
         val ssid = network?.groupSsid
         val pass = network?.groupPassphrase
         if (!ssid.isNullOrEmpty() && !pass.isNullOrEmpty()) {
-            log("invite: join group $ssid")
+            val band = network.groupBand?.toP2pBand()
+            log("invite: join group $ssid band=${network.groupBand ?: "auto"}")
             started.set(false)
-            p2p.joinByCredentials(ssid, pass) // formed → onConnected → connectSession
+            p2p.joinByCredentials(ssid, pass, band) // formed → onConnected → connectSession
         } else {
             started.set(true)
             executor.execute { connectSession() }
@@ -297,7 +302,8 @@ class TransferRunner private constructor(context: Context) {
         try {
             val active = Session.hostFromFd(
                 fd, address, DEVICE_NAME,
-                groupCredentials?.first, groupCredentials?.second,
+                groupCredentials?.ssid, groupCredentials?.passphrase,
+                groupCredentials?.frequencyMhz?.toUInt(),
             )
             session = active
             val payload = active.invitationPayload()
@@ -439,4 +445,12 @@ internal fun sanitizeFileName(raw: String): String {
         .filterNot { it.isISOControl() }
         .trim()
     return if (base.isEmpty() || base == "." || base == "..") "received.bin" else base
+}
+
+/** Băng trong QR (Rust) → hằng số băng của Android. */
+@SuppressLint("InlinedApi") // hằng số băng được inline — giá trị chỉ dùng để gọi API 29+
+private fun BandFfi.toP2pBand(): Int = when (this) {
+    BandFfi.TWO_GHZ -> WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
+    BandFfi.FIVE_GHZ -> WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
+    BandFfi.SIX_GHZ -> WifiP2pConfig.GROUP_OWNER_BAND_6GHZ
 }

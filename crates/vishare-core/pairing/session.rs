@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use quinn::{Connection, Endpoint, EndpointConfig, RecvStream, SendStream, TokioRuntime, VarInt};
 
-use super::qr::{Invitation, QrError, unix_now};
+use super::qr::{GroupCredentials, Invitation, QrError, unix_now};
 use super::state::{PairingState, PairingStateError, Role, StateMachine};
 use super::{SasError, export_sas};
 use crate::identity::{EphemeralIdentity, IdentityError};
@@ -49,7 +49,7 @@ impl HostSession {
         socket: UdpSocket,
         advertise: Option<IpAddr>,
         device_name: impl Into<String>,
-        group_credentials: Option<(String, String)>,
+        group_credentials: Option<GroupCredentials>,
     ) -> Result<Self, SessionError> {
         let bound = socket.local_addr()?;
         let advertise_addr = SocketAddr::new(advertise.unwrap_or(bound.ip()), bound.port());
@@ -62,8 +62,9 @@ impl HostSession {
             Arc::new(TokioRuntime),
         )?;
         let mut invitation = Invitation::new(advertise_addr, identity.fingerprint())?;
-        if let Some((ssid, passphrase)) = group_credentials {
-            invitation = invitation.with_group_credentials(&ssid, &passphrase);
+        if let Some(group) = group_credentials {
+            invitation =
+                invitation.with_group_credentials(&group.ssid, &group.passphrase, group.band);
         }
 
         let mut state = StateMachine::new(Role::Host);
@@ -90,7 +91,7 @@ impl HostSession {
         fd: RawFd,
         advertise: Option<IpAddr>,
         device_name: impl Into<String>,
-        group_credentials: Option<(String, String)>,
+        group_credentials: Option<GroupCredentials>,
     ) -> Result<Self, SessionError> {
         // SAFETY: nhận quyền sở hữu FD trước mọi nhánh lỗi để không leak.
         let socket = unsafe { UdpSocket::from_raw_fd(fd) };
