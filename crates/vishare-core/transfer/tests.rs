@@ -236,7 +236,6 @@ async fn wrong_digest_is_reported() {
             file_id,
             filename: "bad.bin".into(),
             size: 3,
-            blake3: [0u8; 32],
         })
         .await
         .unwrap();
@@ -250,7 +249,6 @@ async fn wrong_digest_is_reported() {
             file_id,
             filename: "bad.bin".into(),
             size: 3,
-            blake3: [0u8; 32],
         })
         .await
         .unwrap();

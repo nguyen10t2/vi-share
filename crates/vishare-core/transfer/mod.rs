@@ -10,7 +10,7 @@ pub use error::TransferError;
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,7 +41,6 @@ pub struct IncomingFile {
     pub file_id: u64,
     pub filename: String,
     pub size: u64,
-    pub blake3: [u8; 32],
 }
 
 /// Nơi ghi file nhận được: đường dẫn hoặc FD bàn giao từ Android (SAF).
@@ -266,8 +265,7 @@ impl Sender {
         }
         let size = file.metadata()?.len();
         self.progress.begin(&filename, size);
-        let digest = hash_reader(&mut file)?;
-        file.seek(SeekFrom::Start(0))?;
+        // Không hash trước: hash trong lúc gửi (file chỉ đọc 1 lần, không chặn truyền).
 
         let mut responses = self.control.register(file_id);
         let cancel = self.control.register_cancel(file_id);
@@ -277,7 +275,6 @@ impl Sender {
                 file_id,
                 filename: filename.clone(),
                 size,
-                blake3: digest,
             })
             .await?;
 
@@ -299,7 +296,6 @@ impl Sender {
                 file_id,
                 filename: filename.clone(),
                 size,
-                blake3: digest,
             })
             .await?;
 
@@ -331,10 +327,8 @@ impl Sender {
         send.finish()
             .map_err(|err| TransferError::Quinn(err.to_string()))?;
 
+        // Digest tính trong lúc gửi — đối chiếu với bên nhận qua `FileComplete`.
         let actual = *hasher.finalize().as_bytes();
-        if actual != digest {
-            return Err(TransferError::DigestMismatch);
-        }
         self.control
             .send(&Msg::FileComplete {
                 file_id,
@@ -408,7 +402,6 @@ impl Receiver {
                         file_id,
                         filename,
                         size,
-                        blake3,
                     } = msg
                     else {
                         continue;
@@ -417,7 +410,6 @@ impl Receiver {
                         file_id,
                         filename,
                         size,
-                        blake3,
                     };
 
                     // Quyết định sẵn (desktop) → trả lời luôn; Ask → đẩy ra hàng đợi cho UI.
@@ -592,8 +584,7 @@ async fn receive_one(
                     file_id: id,
                     filename,
                     size,
-                    blake3,
-                }) if id == file_id => return Ok((filename, size, blake3)),
+                }) if id == file_id => return Ok((filename, size)),
                 Some(_) => continue,
                 None => return Err(TransferError::Closed),
             }
@@ -602,10 +593,7 @@ async fn receive_one(
     .await
     .map_err(|_| TransferError::Timeout(RESPONSE_TIMEOUT))??;
 
-    if metadata.0 != incoming.filename
-        || metadata.1 != incoming.size
-        || metadata.2 != incoming.blake3
-    {
+    if metadata.0 != incoming.filename || metadata.1 != incoming.size {
         return Err(TransferError::UnexpectedMessage(
             "metadata không khớp request".into(),
         ));
@@ -656,10 +644,8 @@ async fn receive_one(
     file.flush()?;
 
     let actual = *hasher.finalize().as_bytes();
-    if actual != incoming.blake3 {
-        return Err(TransferError::DigestMismatch);
-    }
 
+    // Đối chiếu digest với bên gửi qua `FileComplete` (bên gửi hash trong lúc gửi).
     let peer_digest = tokio::time::timeout(COMPLETE_TIMEOUT, async {
         loop {
             match meta_rx.recv().await {
@@ -700,19 +686,6 @@ fn open_target(target: &Target) -> Result<File, TransferError> {
             Ok(file)
         }
     }
-}
-
-fn hash_reader(file: &mut File) -> Result<[u8; 32], std::io::Error> {
-    let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0u8; DATA_CHUNK];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(*hasher.finalize().as_bytes())
 }
 
 #[cfg(test)]

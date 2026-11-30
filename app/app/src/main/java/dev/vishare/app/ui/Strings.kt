@@ -45,6 +45,8 @@ data class Strings(
     val langVi: String,
     val langEn: String,
     val logTitle: String,
+    val cdLog: String,
+    val logEmpty: String,
 ) {
     companion object {
         fun of(language: Language): Strings = when (language) {
@@ -84,6 +86,8 @@ data class Strings(
             langVi = "vi",
             langEn = "en",
             logTitle = "Nhật ký",
+            cdLog = "Xem nhật ký",
+            logEmpty = "Chưa có nhật ký.",
         )
 
         val en = Strings(
@@ -118,6 +122,8 @@ data class Strings(
             langVi = "vi",
             langEn = "en",
             logTitle = "Log",
+            cdLog = "View log",
+            logEmpty = "No log entries yet.",
         )
     }
 }

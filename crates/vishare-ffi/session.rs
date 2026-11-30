@@ -34,7 +34,6 @@ pub struct IncomingInfo {
     pub file_id: u64,
     pub filename: String,
     pub size: u64,
-    pub blake3: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -95,7 +94,6 @@ fn incoming_info(file: IncomingFile) -> IncomingInfo {
         file_id: file.file_id,
         filename: file.filename,
         size: file.size,
-        blake3: hex(&file.blake3),
     }
 }
 

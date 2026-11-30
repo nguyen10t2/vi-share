@@ -31,11 +31,12 @@ pub enum Msg {
     PairConfirm,
 
     // --- Transfer ---
+    // `blake3` chỉ có ở `FileComplete` (sau khi truyền xong): bên gửi hash trong lúc
+    // gửi, không hash trước — nhờ đó file chỉ đọc 1 lần, hết thời gian chờ trước truyền.
     TransferRequest {
         file_id: u64,
         filename: String,
         size: u64,
-        blake3: [u8; 32],
     },
     TransferAccept {
         file_id: u64,
@@ -51,7 +52,6 @@ pub enum Msg {
         file_id: u64,
         filename: String,
         size: u64,
-        blake3: [u8; 32],
     },
     FileComplete {
         file_id: u64,

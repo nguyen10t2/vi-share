@@ -17,7 +17,6 @@ fn all_variants() -> Vec<Msg> {
             file_id: 7,
             filename: "a.txt".into(),
             size: 42,
-            blake3: [3; 32],
         },
         Msg::TransferAccept { file_id: 7 },
         Msg::TransferReject {
@@ -29,7 +28,6 @@ fn all_variants() -> Vec<Msg> {
             file_id: 7,
             filename: "a.txt".into(),
             size: 42,
-            blake3: [3; 32],
         },
         Msg::FileComplete {
             file_id: 7,

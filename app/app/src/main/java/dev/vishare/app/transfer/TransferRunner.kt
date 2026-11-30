@@ -359,7 +359,7 @@ class TransferRunner private constructor(context: Context) {
     /** Luồng headless: tự nhận 1 file vào thư mục đích chuẩn. */
     private fun autoReceive() {
         val request = awaitRequest(REQUEST_TIMEOUT_SEC) ?: return log("receive: no request")
-        log("receive: filename=${request.filename} size=${request.size} blake3=${request.blake3}")
+        log("receive: filename=${request.filename} size=${request.size}")
         val target = prepareTarget(request.filename)
         acceptRequest(request.fileId, target.fd)
         val done = waitResult(RESULT_TIMEOUT_SEC)

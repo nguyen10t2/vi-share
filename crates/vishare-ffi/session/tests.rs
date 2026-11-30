@@ -101,7 +101,6 @@ fn pairing_via_payload_and_fd_transfer() {
     let request = host.next_request(10).unwrap().expect("nhận được yêu cầu");
     assert_eq!(request.filename, "hello.txt");
     assert_eq!(request.size, 200_000);
-    assert_eq!(request.blake3.len(), 64);
 
     let dest_path = destination.join("hello.txt");
     let dest_fd = File::create(&dest_path).unwrap().into_raw_fd();

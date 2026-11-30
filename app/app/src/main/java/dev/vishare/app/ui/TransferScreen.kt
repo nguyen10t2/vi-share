@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.Subject
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -106,6 +107,7 @@ fun TransferScreen(
         uri?.let(actions::sendFile)
     }
     val sheetOpen = remember { mutableStateOf(false) }
+    val logOpen = remember { mutableStateOf(false) }
     val scan = {
         scanLauncher.launch(
             ScanOptions()
@@ -150,6 +152,7 @@ fun TransferScreen(
                 onQr = { sheetOpen.value = true },
                 onToggleTheme = actions::toggleTheme,
                 onToggleLanguage = actions::toggleLanguage,
+                onLog = { logOpen.value = true },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp),
             )
         }
@@ -162,6 +165,12 @@ fun TransferScreen(
                 onScan = { sheetOpen.value = false; scan() },
                 onShowQr = { sheetOpen.value = false; actions.showMyQr() },
             )
+        }
+    }
+
+    if (logOpen.value) {
+        ModalBottomSheet(onDismissRequest = { logOpen.value = false }) {
+            LogSheet(strings = strings, logs = state.logs)
         }
     }
 }
@@ -407,6 +416,7 @@ private fun Island(
     onQr: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleLanguage: () -> Unit,
+    onLog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -436,6 +446,14 @@ private fun Island(
                 Icon(
                     imageVector = if (settings.themeMode == ThemeMode.DARK) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                     contentDescription = strings.cdTheme,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            IconButton(onClick = onLog, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.Subject,
+                    contentDescription = strings.cdLog,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(24.dp),
                 )
@@ -481,6 +499,35 @@ private fun LangSeg(label: String, selected: Boolean, shape: androidx.compose.ui
 }
 
 // ── Sheet chọn cách ghép nối ───────────────────────────────────────────────
+
+@Composable
+private fun LogSheet(strings: Strings, logs: List<String>) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(strings.logTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        if (logs.isEmpty()) {
+            Text(strings.logEmpty, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            // Mới nhất lên đầu; cuộn được khi log dài.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                logs.asReversed().forEach { line ->
+                    Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun PairingSheet(strings: Strings, onScan: () -> Unit, onShowQr: () -> Unit) {
