@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 
 use crate::protocol::{self, Msg, RejectReason};
 
-pub const DATA_CHUNK: usize = 64 * 1024;
+pub const DATA_CHUNK: usize = 256 * 1024;
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const COMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
 const FILE_ID_LEN: usize = 8;
