@@ -45,6 +45,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     private var pollJob: Job? = null
     private var hostRetryJob: Job? = null
+    /** Hết hạn QR của máy chủ — báo UI đúng lúc, không hiện mã chết. */
+    private var inviteExpiryJob: Job? = null
     /** Giữ cho việc gửi tuần tự — file mới chờ file cũ xong. */
     private val sendMutex = Mutex()
     private val nextKey = AtomicLong(0)
@@ -61,29 +63,39 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     init {
         runner.onLog = ::appendLog
-        runner.onInvitation = { payload -> _state.update { it.copy(phase = Phase.Hosting, invite = payload) } }
+        runner.onInvitation = ::applyInvitation
         runner.onSas = { sas -> _state.update { it.copy(sas = sas) } }
         runner.onPaired = { peer ->
+            inviteExpiryJob?.cancel()
+            inviteExpiryJob = null
             _state.update {
-                it.copy(phase = Phase.Connected, peerName = peer ?: "…", invite = null)
+                it.copy(
+                    phase = Phase.Connected,
+                    peerName = peer ?: "…",
+                    invite = null,
+                    inviteExpired = false,
+                    problem = null,
+                )
             }
             startSnapshotPolling()
         }
+        runner.onProblem = ::reportProblem
         runner.start()
     }
 
     override fun onCleared() {
         // Runner là singleton dùng chung với adb receiver — chỉ gỡ callback của UI.
         runner.onLog = {}
-        runner.onInvitation = {}
+        runner.onInvitation = { _, _ -> }
         runner.onSas = {}
         runner.onPaired = {}
+        runner.onProblem = {}
     }
 
     // ── TransferActions ─────────────────────────────────────────────────────
 
     override fun showMyQr() {
-        _state.update { it.copy(phase = Phase.Hosting, invite = null) }
+        _state.update { it.copy(phase = Phase.Hosting, invite = null, inviteExpired = false, problem = null) }
         startHosting()
     }
 
@@ -103,6 +115,11 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                 appendLog("QR chưa tới — thử lại (${attempt + 1}/$HOST_RETRY_MAX)")
                 runner.host()
             }
+            // Hết lượt mà vẫn không có QR → báo, không quay vô hạn.
+            val current = _state.value
+            if (current.phase == Phase.Hosting && current.invite == null) {
+                handleProblem(Problem(ProblemKind.HostUnavailable))
+            }
         }
     }
 
@@ -114,7 +131,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     override fun onQrScanned(payload: String) {
         if (payload.isBlank()) return
-        _state.update { it.copy(phase = Phase.Connecting) }
+        _state.update { it.copy(phase = Phase.Connecting, problem = null) }
         runner.client(payload)
     }
 
@@ -139,10 +156,11 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                 }
                 val sent = runner.sendUri(uri)
                 activeKey = null
+                if (sent == null) reportProblem(Problem(ProblemKind.TransferFailed))
                 _state.update { s ->
                     s.copy(transfers = s.transfers.map {
                         if (it.key != key) it
-                        else if (sent == null) it.copy(status = TransferStatus.Failed, error = "Không gửi được file")
+                        else if (sent == null) it.copy(status = TransferStatus.Failed)
                         else it.copy(status = TransferStatus.Done, name = sent.name, size = sent.size)
                     })
                 }
@@ -155,6 +173,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         pollJob = null
         hostRetryJob?.cancel()
         hostRetryJob = null
+        inviteExpiryJob?.cancel()
+        inviteExpiryJob = null
         activeKey = null
         pendingTargets.values.forEach { runCatching(it::discard) }
         pendingTargets.clear()
@@ -163,6 +183,10 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         runner.reset()
         TransferForegroundService.stop(getApplication())
         _state.update { TransferUiState(logs = it.logs) }
+    }
+
+    override fun dismissProblem() {
+        _state.update { it.copy(problem = null) }
     }
 
     override fun toggleTheme() {
@@ -182,6 +206,64 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     private fun appendLog(message: String) {
         _state.update { it.copy(logs = (it.logs + message).takeLast(LOG_CAP)) }
+    }
+
+    /** Có QR mới: hiện lên + hẹn giờ báo hết hạn đúng TTL Rust trả về. */
+    private fun applyInvitation(payload: String, expiresInSecs: Long) {
+        _state.update {
+            it.copy(phase = Phase.Hosting, invite = payload, inviteExpired = false, problem = null)
+        }
+        inviteExpiryJob?.cancel()
+        inviteExpiryJob = viewModelScope.launch {
+            delay(expiresInSecs.coerceAtLeast(1) * 1000)
+            _state.update {
+                if (it.phase == Phase.Hosting && it.invite == payload) it.copy(inviteExpired = true) else it
+            }
+        }
+    }
+
+    /** Lỗi luồng từ runner (thread nền) → xử lý trên main. */
+    private fun reportProblem(problem: Problem) {
+        viewModelScope.launch { handleProblem(problem) }
+    }
+
+    /**
+     * Lỗi ghép nối/mất kết nối → đóng phiên, về Idle kèm băng lỗi.
+     * Lỗi truyền file → giữ phiên, chỉ hiện băng lỗi (mục feed đã đánh dấu thất bại).
+     */
+    private fun handleProblem(problem: Problem) {
+        appendLog("lỗi: ${problem.kind}${problem.detail?.let { " — $it" } ?: ""}")
+        if (problem.kind == ProblemKind.TransferFailed) {
+            _state.update { it.copy(problem = problem) }
+            return
+        }
+        pollJob?.cancel()
+        pollJob = null
+        hostRetryJob?.cancel()
+        hostRetryJob = null
+        inviteExpiryJob?.cancel()
+        inviteExpiryJob = null
+        activeKey = null
+        pendingTargets.values.forEach { runCatching(it::discard) }
+        pendingTargets.clear()
+        accepting.clear()
+        incomingKeys.clear()
+        runner.reset()
+        TransferForegroundService.stop(getApplication())
+        _state.update {
+            it.copy(
+                phase = Phase.Idle,
+                peerName = null,
+                invite = null,
+                inviteExpired = false,
+                sas = "",
+                problem = problem,
+                // Phiên chết giữa chừng: mục đang dở phải hiện "thất bại", không kẹt thanh tiến độ.
+                transfers = it.transfers.map { item ->
+                    if (item.isActive) item.copy(status = TransferStatus.Failed) else item
+                },
+            )
+        }
     }
 
     private fun queryName(uri: Uri): String =
@@ -227,12 +309,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
             }
             accept(incoming.fileId, incoming.filename)
         }
-        snap.error?.let { error ->
-            activeKey?.let { key -> updateItem(key) { it.copy(status = TransferStatus.Failed, error = error) } }
-            activeKey = null
-            appendLog("lỗi transfer: $error")
-            return
-        }
+        // Kết quả trước lỗi: Rust drain cả hai trong 1 snapshot, không được nuốt file đã xong.
         snap.completed.forEach { d ->
             val key = incomingKeys.remove(d.fileId)
             val target = pendingTargets.remove(d.fileId)
@@ -244,6 +321,23 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                 }
             }
             activeKey = null
+        }
+        snap.error?.let { error ->
+            activeKey?.let { key -> updateItem(key) { it.copy(status = TransferStatus.Failed, error = error) } }
+            activeKey = null
+            // Không để lại file dở IS_PENDING / FD rò khi transfer lỗi.
+            pendingTargets.values.forEach { runCatching(it::discard) }
+            pendingTargets.clear()
+            incomingKeys.clear()
+            accepting.clear()
+            appendLog("lỗi transfer: $error")
+            reportProblem(Problem(ProblemKind.TransferFailed, error))
+            return
+        }
+        // Máy kia ngắt kết nối: không được giả vờ vẫn "Đã kết nối".
+        if (snap.phase == PHASE_DISCONNECTED) {
+            reportProblem(Problem(ProblemKind.PeerDisconnected))
+            return
         }
         snap.progress?.takeIf { it.total > 0u }?.let(::applyProgress)
     }
@@ -268,7 +362,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
             if (!runner.acceptRequest(fileId, target.fd)) {
                 pendingTargets.remove(fileId)?.discard()
                 val key = incomingKeys.remove(fileId)
-                if (key != null) updateItem(key) { it.copy(status = TransferStatus.Failed, error = "Nhận thất bại") }
+                if (key != null) updateItem(key) { it.copy(status = TransferStatus.Failed) }
+                reportProblem(Problem(ProblemKind.TransferFailed))
             }
         }
     }
@@ -280,6 +375,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private companion object {
         const val LOG_CAP = 200
         const val POLL_INTERVAL_MS = 300L
+        /** Khớp chuỗi phase của Rust khi connection đã đóng (snapshot). */
+        const val PHASE_DISCONNECTED = "Disconnected"
         // Tự thử lại khi QR không tới (channel P2P chết / hệ thống dọn nhóm).
         const val HOST_RETRY_MAX = 3
         const val HOST_RETRY_INTERVAL_MS = 8_000L

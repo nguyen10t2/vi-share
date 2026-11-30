@@ -18,7 +18,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::Mutex as AsyncMutex;
 
 use vishare_core::identity::hex;
-use vishare_core::pairing::qr::{self, GroupCredentials, Invitation, LinkBand};
+use vishare_core::pairing::qr::{self, GroupCredentials, Invitation, LinkBand, QrError};
 use vishare_core::pairing::{ClientSession, HostSession};
 use vishare_core::protocol::RejectReason;
 use vishare_core::transfer::{self, Completed, Decision, IncomingFile, Receiver, Sender, Target};
@@ -90,6 +90,37 @@ pub struct CompletedInfo {
     pub blake3: String,
 }
 
+/// Mã mời + hạn còn lại — UI máy A hiện QR và báo hết hạn đúng lúc.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct InviteInfo {
+    pub payload: String,
+    /// Giây còn lại trước khi mã hết hạn (0 = đã hết hạn).
+    pub expires_in_secs: u64,
+}
+
+/// Mã QR quét được nhưng không dùng được — Kotlin hiện thông báo theo từng loại.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum InviteErrorFfi {
+    #[error("mã QR đã hết hạn")]
+    Expired,
+    #[error("không phải mã ViShare")]
+    NotVishare,
+    #[error("mã QR bị hỏng")]
+    Corrupt,
+}
+
+/// Kiểm tra mã vừa quét trước khi tạo session — lỗi có kiểu để UI dịch được.
+#[uniffi::export]
+pub fn check_invitation(payload: String) -> Result<(), InviteErrorFfi> {
+    Invitation::decode(&payload, qr::unix_now())
+        .map(|_| ())
+        .map_err(|err| match err {
+            QrError::Expired => InviteErrorFfi::Expired,
+            QrError::WrongVersion(_) => InviteErrorFfi::NotVishare,
+            _ => InviteErrorFfi::Corrupt,
+        })
+}
+
 /// Lý do từ chối nhận file — Kotlin chọn giá trị, Rust gửi đúng enum protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RejectReasonFfi {
@@ -140,6 +171,14 @@ enum Pairing {
 struct Paired {
     sender: Sender,
     receiver: Arc<Receiver>,
+    /// Giữ 1 clone để phát hiện máy kia ngắt kết nối (UI không được "nói dối" là còn kết nối).
+    connection: Connection,
+}
+
+/// Bản sao lời mời đọc được cả khi `accept()` đang giữ lock pairing.
+struct StoredInvite {
+    payload: String,
+    expires_at: u64,
 }
 
 #[derive(uniffi::Object)]
@@ -158,6 +197,8 @@ pub struct Session {
     pending: StdMutex<Option<IncomingInfo>>,
     /// Lỗi transfer gần nhất — [Self::snapshot] trả về cho UI.
     last_error: StdMutex<Option<String>>,
+    /// Lời mời của máy A — đọc không cần lock pairing (accept() giữ lock rất lâu).
+    invite: StdMutex<Option<StoredInvite>>,
 }
 
 impl Session {
@@ -172,6 +213,7 @@ impl Session {
             file_ids: AtomicU64::new(0),
             pending: StdMutex::new(None),
             last_error: StdMutex::new(None),
+            invite: StdMutex::new(None),
         }
     }
 
@@ -220,11 +262,12 @@ impl Session {
         let control = transfer::Control::spawn(send, recv);
         let sender = Sender::new(connection.clone(), Arc::clone(&control));
         // Người nhận luôn hỏi người dùng trước khi ghi file (không auto-accept).
-        let receiver = Receiver::start(connection, control, |_| Decision::Ask);
+        let receiver = Receiver::start(connection.clone(), control, |_| Decision::Ask);
         *self.endpoint.lock().unwrap() = Some(endpoint);
         *self.paired.lock().await = Some(Arc::new(Paired {
             sender,
             receiver: Arc::new(receiver),
+            connection,
         }));
     }
 }
@@ -278,11 +321,16 @@ impl Session {
         let _enter = runtime.enter();
         let host = HostSession::from_fd(fd as RawFd, advertise, device_name, credentials)?;
         let endpoint = host.endpoint();
-        Ok(Arc::new(Self::new(
-            runtime,
-            Some(endpoint),
-            Some(Pairing::Host(Box::new(host))),
-        )))
+        let invite = StoredInvite {
+            payload: host.invitation_payload(),
+            expires_at: host.invitation().expires_at,
+        };
+        let session = Self::new(runtime, Some(endpoint), Some(Pairing::Host(Box::new(host))));
+        *session
+            .invite
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(invite);
+        Ok(Arc::new(session))
     }
 
     /// Máy B: giải mã payload vừa quét QR (đúng định dạng `vishare-pair.v1?...`).
@@ -397,9 +445,17 @@ impl Session {
     /// Trạng thái dạng chuỗi để log/UI. Không bao giờ chặn: nếu đang bận thì trả `"Busy"`.
     pub fn state(&self) -> String {
         match self.paired.try_lock() {
-            Ok(guard) if guard.is_some() => return "Paired".into(),
+            Ok(guard) => {
+                if let Some(paired) = guard.as_ref() {
+                    // Máy kia đóng/ngắt → UI phải biết, không hiện "đã kết nối" mãi.
+                    return if paired.connection.close_reason().is_some() {
+                        "Disconnected".into()
+                    } else {
+                        "Paired".into()
+                    };
+                }
+            }
             Err(_) => return "Busy".into(),
-            _ => {}
         }
         match self.pairing.try_lock() {
             Ok(guard) => match guard.as_ref() {
@@ -409,6 +465,18 @@ impl Session {
             },
             Err(_) => "Busy".into(),
         }
+    }
+
+    /// Mã mời + hạn còn lại (máy A) — không lock pairing nên gọi được khi `accept()` đang chờ.
+    pub fn invitation_info(&self) -> Result<InviteInfo, FfiError> {
+        let store = self.invite.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = store
+            .as_ref()
+            .ok_or_else(|| FfiError::InvalidArgument("chỉ máy A có lời mời QR".into()))?;
+        Ok(InviteInfo {
+            payload: stored.payload.clone(),
+            expires_in_secs: stored.expires_at.saturating_sub(qr::unix_now()),
+        })
     }
 
     /// Toàn bộ trạng thái UI trong 1 lần gọi (phase, SAS, progress, file đến, kết quả).

@@ -37,6 +37,94 @@ fn invite_network_carries_group_credentials() {
     assert!(host.invite_network().is_none());
 }
 
+/// UI máy A cần hạn còn lại để báo "mã đã hết hạn" thay vì hiện QR chết.
+#[test]
+fn invitation_info_reports_remaining_ttl() {
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let info = host.invitation_info().unwrap();
+    assert!(
+        info.payload.starts_with("vishare-pair.v1?"),
+        "{}",
+        info.payload
+    );
+    assert!(info.expires_in_secs > 0);
+    assert!(info.expires_in_secs <= qr::QR_TTL.as_secs());
+    // Máy B không có lời mời — phải báo lỗi, không trả rỗng.
+    let client = Session::client(info.payload, "B".into()).unwrap();
+    assert!(client.invitation_info().is_err());
+}
+
+/// Mã quét được phải phân loại lỗi có kiểu để UI dịch (hết hạn / lạ / hỏng).
+#[test]
+fn check_invitation_classifies_bad_payloads() {
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let payload = host.invitation_payload().unwrap();
+
+    assert_eq!(check_invitation(payload.clone()), Ok(()));
+    assert_eq!(
+        check_invitation(with_exp(&payload, 1)),
+        Err(InviteErrorFfi::Expired)
+    );
+    assert_eq!(
+        check_invitation("other-pair.v1?sid=x".into()),
+        Err(InviteErrorFfi::NotVishare)
+    );
+    assert_eq!(
+        check_invitation("vishare-pair.v1?sid=zz".into()),
+        Err(InviteErrorFfi::Corrupt)
+    );
+}
+
+/// Đổi `exp=` để giả lập mã đã hết hạn.
+fn with_exp(payload: &str, exp: u64) -> String {
+    payload
+        .split('&')
+        .map(|part| {
+            if part.starts_with("exp=") {
+                format!("exp={exp}")
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Máy kia ngắt kết nối phải hiện ra trong snapshot — UI không được "kết nối" mãi.
+#[test]
+fn peer_disconnect_is_visible_in_snapshot() {
+    let (host, client, dir) = paired_sessions();
+    client.close_session();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut phase = host.snapshot().phase;
+    while phase != "Disconnected" && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        phase = host.snapshot().phase;
+    }
+    assert_eq!(phase, "Disconnected");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 fn temp_dir() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(

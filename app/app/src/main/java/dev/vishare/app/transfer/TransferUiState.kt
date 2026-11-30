@@ -8,6 +8,20 @@ enum class Phase { Idle, Hosting, Connecting, Connected }
 /** Trạng thái một file trong feed — hiện chung cho cả 2 chiều gửi/nhận. */
 enum class TransferStatus { Queued, Sending, Receiving, Done, Failed }
 
+/** Lỗi luồng (không gắn với 1 file) — UI phải hiện, không được nuốt vào log. */
+enum class ProblemKind {
+    QrExpired,
+    QrInvalid,
+    HostQrExpired,
+    HostUnavailable,
+    PeerUnreachable,
+    PeerDisconnected,
+    TransferFailed,
+}
+
+/** [detail] là thông điệp gốc từ Rust khi có — hiện thêm dưới câu dịch. */
+data class Problem(val kind: ProblemKind, val detail: String? = null)
+
 /**
  * Một mục trong feed truyền file (2 chiều). `outgoing = true` là mình gửi,
  * `false` là mình nhận — UI hiện chung, không phân vai trò.
@@ -26,6 +40,12 @@ data class TransferItem(
 ) {
     val progress: Int
         get() = if (size > 0) (sent * 100 / size).toInt().coerceIn(0, 100) else 0
+
+    /** Còn đang chờ/gửi/nhận — dùng khi phiên chết giữa chừng để không hiện tiến độ mãi. */
+    val isActive: Boolean
+        get() = status == TransferStatus.Queued ||
+            status == TransferStatus.Sending ||
+            status == TransferStatus.Receiving
 }
 
 /** Trạng thái màn hình transfer — ViewModel sinh ra, View chỉ render. */
@@ -35,6 +55,10 @@ data class TransferUiState(
     val peerName: String? = null,
     /** Mã QR mời khi đang chờ máy kia quét (máy chủ). */
     val invite: String? = null,
+    /** Mã QR đã quá hạn — máy chủ phải biết để tạo mã mới, không hiện mã chết. */
+    val inviteExpired: Boolean = false,
+    /** Lỗi luồng cần hiện cho người dùng (ghép nối / mất kết nối / truyền file). */
+    val problem: Problem? = null,
     val sas: String = "",
     /** Feed 2 chiều, mới nhất lên đầu. */
     val transfers: List<TransferItem> = emptyList(),
@@ -55,4 +79,6 @@ interface TransferActions {
     fun toggleTheme()
     /** Đổi VI/EN. */
     fun toggleLanguage()
+    /** Đóng băng lỗi đang hiện. */
+    fun dismissProblem()
 }

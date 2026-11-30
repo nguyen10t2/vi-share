@@ -80,6 +80,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.vishare.app.transfer.Phase
+import dev.vishare.app.transfer.Problem
+import dev.vishare.app.transfer.ProblemKind
 import dev.vishare.app.transfer.TransferActions
 import dev.vishare.app.transfer.TransferItem
 import dev.vishare.app.transfer.TransferStatus
@@ -135,6 +137,10 @@ fun TransferScreen(
                 ) {
                     Spacer(Modifier.height(28.dp))
                     BrandHeader()
+                    state.problem?.let { problem ->
+                        Spacer(Modifier.height(16.dp))
+                        ProblemCard(problem, strings, actions::dismissProblem)
+                    }
                     Spacer(Modifier.height(24.dp))
                     when (state.phase) {
                         Phase.Idle -> Hero(strings, onScan = scan, onShowQr = { sheetOpen.value = false; actions.showMyQr() })
@@ -184,6 +190,54 @@ private fun BrandHeader() {
 
 // ── Hero / các trạng thái ──────────────────────────────────────────────────
 
+/** Băng lỗi luôn hiện — không để lỗi chìm trong tab Nhật ký. */
+@Composable
+private fun ProblemCard(problem: Problem, strings: Strings, onDismiss: () -> Unit) {
+    val message = when (problem.kind) {
+        ProblemKind.QrExpired -> strings.problemQrExpired
+        ProblemKind.QrInvalid -> strings.problemQrInvalid
+        ProblemKind.HostQrExpired -> strings.problemHostQrExpired
+        ProblemKind.HostUnavailable -> strings.problemHostUnavailable
+        ProblemKind.PeerUnreachable -> strings.problemPeerUnreachable
+        ProblemKind.PeerDisconnected -> strings.problemPeerDisconnected
+        ProblemKind.TransferFailed -> strings.problemTransferFailed
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.Error,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            problem.detail?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                )
+            }
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+            ) { Text(strings.btnDismiss) }
+        }
+    }
+}
+
 @Composable
 private fun Hero(strings: Strings, onScan: () -> Unit, onShowQr: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -227,6 +281,24 @@ private fun HostingCard(state: TransferUiState, strings: Strings, actions: Trans
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+        } else if (state.inviteExpired) {
+            // Mã cũ đã chết — không hiện QR để máy kia quét nhầm.
+            Icon(
+                Icons.Outlined.Error,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(48.dp),
+            )
+            Text(
+                strings.hostingExpired,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = actions::showMyQr) { Text(strings.btnNewQr) }
+                OutlinedButton(onClick = actions::endSession) { Text(strings.btnCancel) }
+            }
         } else {
             Text(
                 strings.hostingBody,

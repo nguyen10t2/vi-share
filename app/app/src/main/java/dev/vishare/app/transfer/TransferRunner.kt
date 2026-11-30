@@ -18,9 +18,11 @@ import dev.vishare.app.smoke.FdHandover
 import uniffi.vishare_ffi.BandFfi
 import uniffi.vishare_ffi.CompletedInfo
 import uniffi.vishare_ffi.IncomingInfo
+import uniffi.vishare_ffi.InviteErrorFfi
 import uniffi.vishare_ffi.RejectReasonFfi
 import uniffi.vishare_ffi.Session
 import uniffi.vishare_ffi.SessionState
+import uniffi.vishare_ffi.checkInvitation
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -47,10 +49,12 @@ class TransferRunner private constructor(context: Context) {
 
     /** Bổ sung cho UI: luôn luôn có logcat, [onLog] là kênh thêm cho màn hình. */
     var onLog: (String) -> Unit = {}
-    var onInvitation: (String) -> Unit = {}
+    var onInvitation: (payload: String, expiresInSecs: Long) -> Unit = { _, _ -> }
     var onSas: (String) -> Unit = {}
     /** Ghép nối thành công — kèm tên máy kia (từ HELLO) để UI hiện "Đã kết nối với X". */
     var onPaired: (peerName: String?) -> Unit = {}
+    /** Lỗi luồng phải hiện cho người dùng — không chỉ nằm trong log. */
+    var onProblem: (Problem) -> Unit = {}
 
     private val executor = Executors.newCachedThreadPool()
     private val started = AtomicBoolean(false)
@@ -83,6 +87,8 @@ class TransferRunner private constructor(context: Context) {
     @Volatile private var forcedSendName: String? = null
     @Volatile private var groupCredentials: GroupInfo? = null
     @Volatile private var autoTransferRequested = false
+    /** Mã mời B đã quét — kiểm hạn lại trước khi connect (join group có thể lâu). */
+    @Volatile private var clientPayload: String? = null
 
     private val appContext = context.applicationContext
 
@@ -100,15 +106,19 @@ class TransferRunner private constructor(context: Context) {
     fun reset() {
         session?.closeSession()
         session = null
+        role = null
         started.set(false)
         forcedAddress = null
+        clientPayload = null
         p2p.removeGroup()
     }
 
     fun stop() {
         session?.closeSession()
         session = null
+        role = null
         started.set(false)
+        clientPayload = null
         if (registered.compareAndSet(true, false)) p2p.unregister()
     }
 
@@ -136,12 +146,19 @@ class TransferRunner private constructor(context: Context) {
     fun client(payload: String) {
         closeSession()
         role = ROLE_CLIENT
+        inviteProblem(payload)?.let {
+            log("CLIENT: mã mời không dùng được ($it)")
+            return onProblem(it)
+        }
         val active = try {
             Session.client(payload, DEVICE_NAME)
         } catch (error: Exception) {
-            return log("CLIENT failed: ${error.javaClass.simpleName}:${error.message}")
+            log("CLIENT failed: ${error.javaClass.simpleName}:${error.message}")
+            // Kiểm lại để báo đúng "hết hạn" thay vì lỗi chung.
+            return onProblem(inviteProblem(payload) ?: Problem(ProblemKind.QrInvalid))
         }
         session = active
+        clientPayload = payload
         val network = active.inviteNetwork()
         val ssid = network?.groupSsid
         val pass = network?.groupPassphrase
@@ -149,11 +166,29 @@ class TransferRunner private constructor(context: Context) {
             val band = network.groupBand?.toP2pBand()
             log("invite: join group $ssid band=${network.groupBand ?: "auto"}")
             started.set(false)
-            p2p.joinByCredentials(ssid, pass, band) // formed → onConnected → connectSession
+            // formed → onConnected → connectSession; join thất bại phải báo, không treo "Đang kết nối".
+            p2p.joinByCredentials(ssid, pass, band) {
+                onProblem(Problem(ProblemKind.PeerUnreachable))
+            }
         } else {
             started.set(true)
             executor.execute { connectSession() }
         }
+    }
+
+    /** Mã quét được có dùng được không — Rust phân loại, Kotlin chỉ dịch sang UI. */
+    private fun inviteProblem(payload: String): Problem? = try {
+        checkInvitation(payload)
+        null
+    } catch (error: InviteErrorFfi) {
+        val kind = when (error) {
+            is InviteErrorFfi.Expired -> ProblemKind.QrExpired
+            is InviteErrorFfi.NotVishare, is InviteErrorFfi.Corrupt -> ProblemKind.QrInvalid
+        }
+        Problem(kind)
+    } catch (error: Exception) {
+        log("invite check: ${error.javaClass.simpleName}:${error.message}")
+        Problem(ProblemKind.QrInvalid)
     }
 
     /** B kết nối thẳng theo địa chỉ trong mã mời — alias của [client] (mã mời đã
@@ -243,6 +278,7 @@ class TransferRunner private constructor(context: Context) {
         session?.requestTransfer(fd, filename)
     } catch (error: Exception) {
         log("send failed: ${error.javaClass.simpleName}:${error.message}")
+        onProblem(Problem(ProblemKind.TransferFailed, error.message))
         null
     }
 
@@ -254,6 +290,7 @@ class TransferRunner private constructor(context: Context) {
         val pfd = resolver.openFileDescriptor(uri, "r")
         if (pfd == null) {
             log("send: không mở được $uri")
+            onProblem(Problem(ProblemKind.TransferFailed, "không mở được file nguồn"))
             return null
         }
         val size = pfd.statSize
@@ -288,13 +325,18 @@ class TransferRunner private constructor(context: Context) {
     }
 
     private fun hostSession() {
+        if (role != ROLE_HOST) return // phiên đã bị huỷ/thay trước khi tới đây
         val address = forcedAddress ?: p2p.localP2pAddress?.hostAddress
-        if (address.isNullOrEmpty()) return log("HOST: no p2p address yet")
+        if (address.isNullOrEmpty()) {
+            log("HOST: no p2p address yet")
+            return onProblem(Problem(ProblemKind.HostUnavailable))
+        }
         val socket = try {
             val port = if (forcedAddress == null) TestConfig.UDP_PORT else TestConfig.UDP_PORT + 1
             FdHandover.serverSocket(address, port)
         } catch (error: Exception) {
-            return log("HOST: bind failed: ${error.javaClass.simpleName}:${error.message}")
+            log("HOST: bind failed: ${error.javaClass.simpleName}:${error.message}")
+            return onProblem(Problem(ProblemKind.HostUnavailable))
         }
         log("HOST: socket bound $address:${socket.localPort}")
         log("HOST: ${FdHandover.tryBindP2pNetwork(p2p.findP2pNetwork(), socket)}")
@@ -306,39 +348,55 @@ class TransferRunner private constructor(context: Context) {
                 groupCredentials?.frequencyMhz?.toUInt(),
             )
             session = active
-            val payload = active.invitationPayload()
-            log("INVITATION=$payload")
-            onInvitation(payload)
+            val info = active.invitationInfo()
+            log("INVITATION=${info.payload}")
+            onInvitation(info.payload, info.expiresInSecs.toLong())
             executor.execute {
                 try {
                     log("accept: waiting")
                     // accept() tự xác nhận SAS ngầm → trả về khi đã Paired.
-                    active.accept(TestConfig.ACCEPT_TIMEOUT_SEC.toUInt())
+                    // Chờ lâu hơn TTL để UI kịp báo "mã hết hạn" trước khi accept bỏ cuộc.
+                    active.accept((info.expiresInSecs + ACCEPT_GRACE_SEC).toUInt())
+                    if (session !== active) return@execute // người dùng đã tạo phiên mới
                     log("accept: ok SAS=${active.sas()} state=${active.state()}")
                     onSas(active.sas())
                     onPaired(active.peerName())
                     runAutoTransfer()
                 } catch (error: Exception) {
                     log("accept failed: ${error.javaClass.simpleName}:${error.message}")
+                    if (session !== active) return@execute // lỗi của phiên cũ — bỏ qua
+                    // accept hết hạn đúng bằng TTL của QR → nói rõ là mã hết hạn.
+                    val expired = runCatching { active.invitationInfo().expiresInSecs == 0uL }
+                        .getOrDefault(false)
+                    onProblem(Problem(if (expired) ProblemKind.HostQrExpired else ProblemKind.PeerUnreachable))
                 }
             }
         } catch (error: Exception) {
             log("HOST failed: ${error.javaClass.simpleName}:${error.message}")
+            onProblem(Problem(ProblemKind.HostUnavailable))
         }
     }
 
     private fun connectSession() {
         val active = session ?: return log("CLIENT: chưa có session")
+        clientPayload?.let { payload ->
+            inviteProblem(payload)?.let {
+                log("CLIENT: mã hết hạn trước khi kết nối")
+                return onProblem(it)
+            }
+        }
         executor.execute {
             try {
                 // connect() tự join HELLO + xác nhận SAS ngầm → trả về khi đã Paired.
                 active.connect(CONFIRM_TIMEOUT_SEC)
+                if (session !== active) return@execute
                 log("connect: ok SAS=${active.sas()} state=${active.state()}")
                 onSas(active.sas())
                 onPaired(active.peerName())
                 runAutoTransfer()
             } catch (error: Exception) {
                 log("connect failed: ${error.javaClass.simpleName}:${error.message}")
+                if (session === active) onProblem(Problem(ProblemKind.PeerUnreachable))
             }
         }
     }
@@ -367,8 +425,15 @@ class TransferRunner private constructor(context: Context) {
         val request = awaitRequest(REQUEST_TIMEOUT_SEC) ?: return log("receive: no request")
         log("receive: filename=${request.filename} size=${request.size}")
         val target = prepareTarget(request.filename)
-        acceptRequest(request.fileId, target.fd)
+        if (!acceptRequest(request.fileId, target.fd)) {
+            target.discard()
+            return log("receive: accept failed")
+        }
         val done = waitResult(RESULT_TIMEOUT_SEC)
+        if (done == null) {
+            target.discard()
+            return log("receive failed: no result — đã xoá file dở")
+        }
         target.commit()
         log("receive done: $done path=${target.path()}")
     }
@@ -406,6 +471,8 @@ class TransferRunner private constructor(context: Context) {
         private const val SAMPLE_SIZE = 1_048_576
         private const val DEST_DIR = "ViShare"
         private const val CREDENTIALS_WAIT_SEC = 2L
+        /** Chờ thêm sau khi QR hết hạn — đủ để UI hiện "mã hết hạn" rồi người dùng tạo mã mới. */
+        private const val ACCEPT_GRACE_SEC = 30uL
         private val CONFIRM_TIMEOUT_SEC = 120u
         private val REQUEST_TIMEOUT_SEC = 120L
         private val RESULT_TIMEOUT_SEC = 300L

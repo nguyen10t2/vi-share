@@ -187,17 +187,25 @@ class P2pController(
         })
     }
 
-    /** B join thẳng vào group đã biết SSID/passphrase (API 29+) — dự phòng khi discovery OEM chặn. */
-    fun joinByCredentials(ssid: String, passphrase: String, band: Int?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return log("joinByCredentials: cần Android 10+")
+    /** B join thẳng vào group đã biết SSID/passphrase (API 29+) — dự phòng khi discovery OEM chặn.
+     *  [onFailure] gọi khi cả băng chỉ định lẫn AUTO đều thất bại để UI báo lỗi. */
+    fun joinByCredentials(
+        ssid: String,
+        passphrase: String,
+        band: Int?,
+        onFailure: () -> Unit = {},
+    ) {
+        val active = channel
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || active == null) {
+            onFailure()
+            return log("joinByCredentials: cần Android 10+ và channel")
         }
         val builder = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(passphrase)
         // Biết băng từ QR thì chỉ quét đúng băng — join nhanh, ít nhiễu.
         if (band != null) builder.setGroupOperatingBand(band)
-        manager.connect(channel, builder.build(), object : WifiP2pManager.ActionListener {
+        manager.connect(active, builder.build(), object : WifiP2pManager.ActionListener {
             override fun onSuccess() = log("joinByCredentials(band=${band ?: "auto"}): success")
 
             override fun onFailure(reason: Int) {
@@ -205,7 +213,9 @@ class P2pController(
                 // OEM từ chối tham số băng → thử lại để hệ thống tự quét mọi băng.
                 if (band != null) {
                     log("joinByCredentials: thử lại AUTO")
-                    joinByCredentials(ssid, passphrase, null)
+                    joinByCredentials(ssid, passphrase, null, onFailure)
+                } else {
+                    onFailure()
                 }
             }
         })
