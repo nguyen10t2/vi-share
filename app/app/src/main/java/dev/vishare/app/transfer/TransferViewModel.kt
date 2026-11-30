@@ -191,7 +191,14 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private fun querySize(uri: Uri): Long =
         app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
 
-    /** Một luồng poll duy nhất: snapshot() trả phase + progress + file đến + kết quả. */
+    /**
+     * Một luồng poll duy nhất: snapshot() trả phase + progress + file đến + kết quả.
+     *
+     * shortcut: poll 300ms thay vì push — Rust có thể push tiến độ qua foreign trait
+     * `SessionListener` (`on_progress`/`on_complete`), nhưng blocking+poll đơn giản hơn và
+     * 1 lần gọi/300ms không phải điểm nghẽn. Nâng cấp khi cần progress real-time mượt hơn.
+     * Xem `docs/todos/phase-4-android-integration.md` §1.
+     */
     private fun startSnapshotPolling() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch(Dispatchers.IO) {
