@@ -42,6 +42,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     val uiSettings: StateFlow<UiSettings> = _uiSettings.asStateFlow()
 
     private var pollJob: Job? = null
+    private var hostRetryJob: Job? = null
     private val nextKey = AtomicLong(0)
     private val accepting = ConcurrentHashMap.newKeySet<ULong>()
     private val pendingTargets = ConcurrentHashMap<ULong, TargetFd>()
@@ -79,7 +80,32 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     override fun showMyQr() {
         _state.update { it.copy(phase = Phase.Hosting, invite = null) }
+        startHosting()
+    }
+
+    /**
+     * Dựng phiên máy chủ + tự thử lại nếu QR không tới (channel P2P chết / hệ thống dọn
+     * nhóm khi app nền). Không quay vô hạn — [onForeground] phục hồi khi quay lại từ nền.
+     */
+    private fun startHosting() {
+        hostRetryJob?.cancel()
         runner.host()
+        hostRetryJob = viewModelScope.launch {
+            repeat(HOST_RETRY_MAX) { attempt ->
+                delay(HOST_RETRY_INTERVAL_MS)
+                val current = _state.value
+                // Xong (đã có QR) hoặc đã chuyển trạng thái → dừng.
+                if (current.phase != Phase.Hosting || current.invite != null) return@launch
+                appendLog("QR chưa tới — thử lại (${attempt + 1}/$HOST_RETRY_MAX)")
+                runner.host()
+            }
+        }
+    }
+
+    /** Quay lại từ nền: nếu đang kẹt chờ QR thì dựng lại — không cần đóng app bật lại. */
+    fun onForeground() {
+        val current = _state.value
+        if (current.phase == Phase.Hosting && current.invite == null) startHosting()
     }
 
     override fun onQrScanned(payload: String) {
@@ -113,6 +139,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     override fun endSession() {
         pollJob?.cancel()
         pollJob = null
+        hostRetryJob?.cancel()
+        hostRetryJob = null
         activeKey = null
         pendingTargets.values.forEach { runCatching(it::discard) }
         pendingTargets.clear()
@@ -231,5 +259,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private companion object {
         const val LOG_CAP = 200
         const val POLL_INTERVAL_MS = 300L
+        // Tự thử lại khi QR không tới (channel P2P chết / hệ thống dọn nhóm).
+        const val HOST_RETRY_MAX = 3
+        const val HOST_RETRY_INTERVAL_MS = 8_000L
     }
 }

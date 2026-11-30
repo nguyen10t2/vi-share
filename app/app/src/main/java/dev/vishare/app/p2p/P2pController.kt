@@ -27,6 +27,18 @@ class P2pController(
     var onConnected: (() -> Unit)? = null
     private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
     private var channel: WifiP2pManager.Channel? = null
+    private var isRegistered = false
+
+    /** Tạo (lại) channel + tự phục hồi khi framework ngắt (app nền / tiết kiệm pin). */
+    private fun initChannel() {
+        channel = manager.initialize(context, context.mainLooper, object : WifiP2pManager.ChannelListener {
+            override fun onChannelDisconnected() {
+                // Channel chết → gọi createGroup/connect sẽ không có callback (quay vô hạn).
+                // Tạo lại ngay để lần host/connect sau chạy được.
+                if (isRegistered) initChannel()
+            }
+        })
+    }
 
     /** Địa chỉ P2P của máy này trên interface p2p (GO hoặc client). */
     var localP2pAddress: InetAddress? = null
@@ -59,7 +71,9 @@ class P2pController(
     }
 
     fun register() {
-        channel = manager.initialize(context, context.mainLooper, null)
+        if (isRegistered) return
+        isRegistered = true
+        initChannel()
         val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(connectionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -69,6 +83,7 @@ class P2pController(
     }
 
     fun unregister() {
+        isRegistered = false
         context.unregisterReceiver(connectionReceiver)
         channel?.let { manager.stopPeerDiscovery(it, null) }
     }

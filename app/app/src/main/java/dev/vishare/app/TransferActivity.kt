@@ -8,10 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import dev.vishare.app.transfer.TransferViewModel
 import dev.vishare.app.ui.Strings
@@ -33,6 +36,14 @@ class TransferActivity : ComponentActivity() {
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions(),
             ) {}
+            // Quay lại từ nền: phục hồi luồng đang dở (QR/connect) mà không cần đóng app.
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) viewModel.onForeground()
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
             // Xin quyền khi mở app: P2P cần NEARBY_WIFI_DEVICES (13+) / ACCESS_FINE_LOCATION,
             // quét QR cần CAMERA. Thiếu quyền thì createGroup/scan sẽ fail.
             LaunchedEffect(Unit) {
