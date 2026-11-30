@@ -94,7 +94,7 @@ fn snapshot_drives_the_whole_ui_flow() {
     client_thread.join().unwrap();
 
     let state = host.snapshot();
-    assert_eq!(state.phase, "Paired");
+    assert_eq!(state.phase, SessionPhaseFfi::Paired);
     assert_eq!(state.sas, client.snapshot().sas, "SAS 2 phía phải khớp");
     assert!(state.incoming.is_none());
 

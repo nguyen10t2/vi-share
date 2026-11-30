@@ -21,6 +21,7 @@ import uniffi.vishare_ffi.IncomingInfo
 import uniffi.vishare_ffi.InviteErrorFfi
 import uniffi.vishare_ffi.RejectReasonFfi
 import uniffi.vishare_ffi.Session
+import uniffi.vishare_ffi.SessionPhaseFfi
 import uniffi.vishare_ffi.SessionState
 import uniffi.vishare_ffi.checkInvitation
 import java.io.File
@@ -290,7 +291,7 @@ class TransferRunner private constructor(context: Context) {
         val pfd = resolver.openFileDescriptor(uri, "r")
         if (pfd == null) {
             log("send: không mở được $uri")
-            onProblem(Problem(ProblemKind.TransferFailed, "không mở được file nguồn"))
+            onProblem(Problem(ProblemKind.TransferFailed))
             return null
         }
         val size = pfd.statSize
@@ -411,10 +412,10 @@ class TransferRunner private constructor(context: Context) {
         if (!autoTransferRequested) return
         executor.execute {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_SEC.toLong() * 1000
-            while (session?.state() != "Paired" && System.currentTimeMillis() < deadline) {
+            while (session?.state() != SessionPhaseFfi.PAIRED && System.currentTimeMillis() < deadline) {
                 Thread.sleep(100)
             }
-            if (session?.state() != "Paired") return@execute log("autoTransfer: chưa Paired")
+            if (session?.state() != SessionPhaseFfi.PAIRED) return@execute log("autoTransfer: chưa Paired")
             autoTransferRequested = false
             if (role == ROLE_HOST) autoReceive() else autoSend()
         }

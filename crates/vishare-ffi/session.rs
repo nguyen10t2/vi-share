@@ -19,7 +19,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use vishare_core::identity::hex;
 use vishare_core::pairing::qr::{self, GroupCredentials, Invitation, LinkBand, QrError};
-use vishare_core::pairing::{ClientSession, HostSession};
+use vishare_core::pairing::{ClientSession, HostSession, PairingState};
 use vishare_core::protocol::RejectReason;
 use vishare_core::transfer::{self, Completed, Decision, IncomingFile, Receiver, Sender, Target};
 
@@ -74,12 +74,56 @@ impl From<LinkBand> for BandFfi {
 /// Toàn bộ trạng thái cho UI trong 1 lần gọi — thay cho nhiều luồng poll.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SessionState {
-    pub phase: String,
+    pub phase: SessionPhaseFfi,
     pub sas: String,
     pub progress: Option<ProgressInfo>,
     pub incoming: Option<IncomingInfo>,
     pub completed: Vec<CompletedInfo>,
     pub error: Option<String>,
+}
+
+/// Pha phiên có kiểu — Kotlin so sánh enum, không so chuỗi dễ lệch khi Rust đổi tên.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SessionPhaseFfi {
+    /// Chưa tạo phiên.
+    Idle,
+    /// Máy A đã có QR, đang chờ máy B quét.
+    Hosting,
+    /// Máy B đã nhận mã mời hợp lệ.
+    QrScanned,
+    Connecting,
+    Verifying,
+    Handshaking,
+    SasPending,
+    /// Đã ghép nối, sẵn sàng truyền file.
+    Paired,
+    Transferring,
+    /// Phiên bị huỷ (SAS sai / người dùng huỷ).
+    Cancelled,
+    /// Chưa có phiên hoặc phiên đã đóng.
+    Closed,
+    /// Máy kia đã ngắt kết nối — UI phải hiện lỗi.
+    Disconnected,
+    /// Đang giữ lock nội bộ; lần poll sau sẽ có pha thật.
+    Busy,
+}
+
+impl From<PairingState> for SessionPhaseFfi {
+    fn from(state: PairingState) -> Self {
+        match state {
+            PairingState::Idle => Self::Idle,
+            PairingState::InvitationReady => Self::Hosting,
+            PairingState::QrScanned => Self::QrScanned,
+            PairingState::Connecting => Self::Connecting,
+            PairingState::Verifying => Self::Verifying,
+            PairingState::Handshaking => Self::Handshaking,
+            PairingState::SasPending => Self::SasPending,
+            PairingState::Paired => Self::Paired,
+            PairingState::Transferring => Self::Transferring,
+            PairingState::Cancelled => Self::Cancelled,
+            PairingState::Closed => Self::Closed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -442,28 +486,28 @@ impl Session {
         self.peer_name_slot().clone()
     }
 
-    /// Trạng thái dạng chuỗi để log/UI. Không bao giờ chặn: nếu đang bận thì trả `"Busy"`.
-    pub fn state(&self) -> String {
+    /// Pha phiên có kiểu để log/UI. Không bao giờ chặn: nếu đang bận thì trả [SessionPhaseFfi::Busy].
+    pub fn state(&self) -> SessionPhaseFfi {
         match self.paired.try_lock() {
             Ok(guard) => {
                 if let Some(paired) = guard.as_ref() {
                     // Máy kia đóng/ngắt → UI phải biết, không hiện "đã kết nối" mãi.
                     return if paired.connection.close_reason().is_some() {
-                        "Disconnected".into()
+                        SessionPhaseFfi::Disconnected
                     } else {
-                        "Paired".into()
+                        SessionPhaseFfi::Paired
                     };
                 }
             }
-            Err(_) => return "Busy".into(),
+            Err(_) => return SessionPhaseFfi::Busy,
         }
         match self.pairing.try_lock() {
             Ok(guard) => match guard.as_ref() {
-                Some(Pairing::Host(host)) => format!("{:?}", host.state()),
-                Some(Pairing::ClientReady { .. }) => "QrScanned".into(),
-                None => "Closed".into(),
+                Some(Pairing::Host(host)) => host.state().into(),
+                Some(Pairing::ClientReady { .. }) => SessionPhaseFfi::QrScanned,
+                None => SessionPhaseFfi::Closed,
             },
-            Err(_) => "Busy".into(),
+            Err(_) => SessionPhaseFfi::Busy,
         }
     }
 

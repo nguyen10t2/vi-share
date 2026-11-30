@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import uniffi.vishare_ffi.ProgressInfo
+import uniffi.vishare_ffi.SessionPhaseFfi
 import uniffi.vishare_ffi.SessionState
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -335,7 +336,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
             return
         }
         // Máy kia ngắt kết nối: không được giả vờ vẫn "Đã kết nối".
-        if (snap.phase == PHASE_DISCONNECTED) {
+        if (snap.phase == SessionPhaseFfi.DISCONNECTED) {
             reportProblem(Problem(ProblemKind.PeerDisconnected))
             return
         }
@@ -375,8 +376,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private companion object {
         const val LOG_CAP = 200
         const val POLL_INTERVAL_MS = 300L
-        /** Khớp chuỗi phase của Rust khi connection đã đóng (snapshot). */
-        const val PHASE_DISCONNECTED = "Disconnected"
         // Tự thử lại khi QR không tới (channel P2P chết / hệ thống dọn nhóm).
         const val HOST_RETRY_MAX = 3
         const val HOST_RETRY_INTERVAL_MS = 8_000L

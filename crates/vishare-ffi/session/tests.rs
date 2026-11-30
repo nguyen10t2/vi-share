@@ -116,11 +116,11 @@ fn peer_disconnect_is_visible_in_snapshot() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut phase = host.snapshot().phase;
-    while phase != "Disconnected" && std::time::Instant::now() < deadline {
+    while phase != SessionPhaseFfi::Disconnected && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
         phase = host.snapshot().phase;
     }
-    assert_eq!(phase, "Disconnected");
+    assert_eq!(phase, SessionPhaseFfi::Disconnected);
 
     fs::remove_dir_all(&dir).ok();
 }
@@ -161,8 +161,8 @@ fn paired_sessions() -> (Arc<Session>, Arc<Session>, PathBuf) {
     let sas = host.sas().unwrap();
     assert_eq!(sas, client.sas().unwrap());
     assert_eq!(sas.len(), 9, "SAS 8 chữ số + 1 dấu cách");
-    assert_eq!(host.state(), "Paired");
-    assert_eq!(client.state(), "Paired");
+    assert_eq!(host.state(), SessionPhaseFfi::Paired);
+    assert_eq!(client.state(), SessionPhaseFfi::Paired);
     (host, client, dir)
 }
 
@@ -254,7 +254,7 @@ fn close_during_accept_unblocks_the_host() {
     let result = host_thread.join().unwrap();
     assert!(result.is_err(), "accept phải trả lỗi khi endpoint bị đóng");
     host.close_session();
-    assert_eq!(host.state(), "Closed");
+    assert_eq!(host.state(), SessionPhaseFfi::Closed);
 
     fs::remove_dir_all(&dir).ok();
 }
