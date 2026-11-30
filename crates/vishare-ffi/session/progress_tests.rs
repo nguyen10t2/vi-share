@@ -12,7 +12,14 @@ fn progress_reports_bytes_during_transfer() {
     let dir = std::env::temp_dir().join(format!("vishare-progress-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    let host = Session::host_from_fd(socket.into_raw_fd(), Some("127.0.0.1".into()), "A".into(), None, None).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+    )
+    .unwrap();
     let payload = host.invitation_payload().unwrap();
     let client = Session::client(payload, "B".into()).unwrap();
 
@@ -67,7 +74,14 @@ fn snapshot_drives_the_whole_ui_flow() {
     let dir = std::env::temp_dir().join(format!("vishare-snapshot-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    let host = Session::host_from_fd(socket.into_raw_fd(), Some("127.0.0.1".into()), "A".into(), None, None).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+    )
+    .unwrap();
     let client = Session::client(host.invitation_payload().unwrap(), "B".into()).unwrap();
 
     let client_thread = {
@@ -105,8 +119,11 @@ fn snapshot_drives_the_whole_ui_flow() {
     let request = request.expect("snapshot phải báo file đến");
 
     let target = dir.join("out.bin");
-    host.accept_transfer(request.file_id, fs::File::create(&target).unwrap().into_raw_fd())
-        .unwrap();
+    host.accept_transfer(
+        request.file_id,
+        fs::File::create(&target).unwrap().into_raw_fd(),
+    )
+    .unwrap();
 
     // Chờ snapshot báo hoàn tất (kết quả bị drain).
     let mut done = Vec::new();

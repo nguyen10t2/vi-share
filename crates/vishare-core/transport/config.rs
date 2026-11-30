@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::TransportConfig;
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 use super::error::TransportError;
@@ -76,7 +76,8 @@ pub fn client_config() -> Result<quinn::ClientConfig, TransportError> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    let crypto = QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
+    let crypto =
+        QuicClientConfig::try_from(tls).map_err(|err| TransportError::Tls(err.to_string()))?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
     config.transport_config(transport_config());
     Ok(config)

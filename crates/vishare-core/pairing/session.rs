@@ -27,6 +27,8 @@ pub struct HostSession {
     invitation: Invitation,
     endpoint: Endpoint,
     device_name: String,
+    /// Tên máy kia (từ HELLO của máy khách) — UI hiện "Đã kết nối với X".
+    peer_name: Option<String>,
     state: StateMachine,
     connection: Option<Connection>,
     control: Option<Control>,
@@ -50,10 +52,7 @@ impl HostSession {
         group_credentials: Option<(String, String)>,
     ) -> Result<Self, SessionError> {
         let bound = socket.local_addr()?;
-        let advertise_addr = SocketAddr::new(
-            advertise.unwrap_or(bound.ip()),
-            bound.port(),
-        );
+        let advertise_addr = SocketAddr::new(advertise.unwrap_or(bound.ip()), bound.port());
         let identity = EphemeralIdentity::generate(Some(bound.ip()))?;
         let server_config = config::server_config_for(&identity)?;
         let endpoint = Endpoint::new(
@@ -75,6 +74,7 @@ impl HostSession {
             invitation,
             endpoint,
             device_name: device_name.into(),
+            peer_name: None,
             state,
             connection: None,
             control: None,
@@ -118,6 +118,11 @@ impl HostSession {
         self.sas.as_deref()
     }
 
+    /// Tên máy kia lấy từ HELLO (máy chủ nhận từ máy khách).
+    pub fn peer_name(&self) -> Option<&str> {
+        self.peer_name.as_deref()
+    }
+
     /// Chấp nhận 1 kết nối + HELLO hợp lệ. HELLO sai → đóng connection, **giữ** session.
     pub async fn accept(&mut self, timeout: Duration) -> Result<(), SessionError> {
         if unix_now() >= self.invitation.expires_at {
@@ -146,7 +151,7 @@ impl HostSession {
         let Msg::Hello {
             sid,
             nonce,
-            device_name: _,
+            device_name,
         } = hello
         else {
             connection.close(VarInt::from_u32(CLOSE_REJECTED), CLOSE_REASON);
@@ -159,6 +164,8 @@ impl HostSession {
             self.state.transition(PairingState::InvitationReady)?;
             return Err(SessionError::InvalidHello);
         }
+
+        self.peer_name = Some(device_name);
 
         let sas = export_sas(&connection, &sid, &nonce)?;
         protocol::write_message(
@@ -222,7 +229,9 @@ impl HostSession {
     /// Sau khi Paired: trả connection + 2 chiều control stream để chạy transfer.
     ///
     /// Endpoint được trả kèm để FFI giữ handle (không đóng khi `self` drop).
-    pub fn into_transfer(mut self) -> Result<(Endpoint, Connection, SendStream, RecvStream), SessionError> {
+    pub fn into_transfer(
+        mut self,
+    ) -> Result<(Endpoint, Connection, SendStream, RecvStream), SessionError> {
         if self.state.state() != PairingState::Paired {
             return Err(SessionError::NotReady);
         }
@@ -241,6 +250,8 @@ pub struct ClientSession {
     control: Control,
     state: StateMachine,
     sas: Option<String>,
+    /// Tên máy kia (từ HELLO_ACK của máy chủ) — UI hiện "Đã kết nối với X".
+    peer_name: Option<String>,
 }
 
 impl ClientSession {
@@ -272,7 +283,7 @@ impl ClientSession {
         state.transition(PairingState::Connecting)?;
 
         let device_name = device_name.into();
-        let (connection, (send, recv), sas) = tokio::time::timeout(timeout, async {
+        let (connection, (send, recv), sas, peer_name) = tokio::time::timeout(timeout, async {
             let connection = endpoint.connect(invitation.addr, SERVER_NAME)?.await?;
             let (mut send, mut recv) = connection.open_bi().await?;
             protocol::write_message(
@@ -284,12 +295,12 @@ impl ClientSession {
                 },
             )
             .await?;
-            match protocol::read_message(&mut recv).await? {
-                Msg::HelloAck { .. } => {}
+            let peer_name = match protocol::read_message(&mut recv).await? {
+                Msg::HelloAck { device_name } => device_name,
                 _ => return Err(SessionError::UnexpectedMessage),
-            }
+            };
             let sas = export_sas(&connection, &invitation.sid, &invitation.nonce)?;
-            Ok::<_, SessionError>((connection, (send, recv), sas))
+            Ok::<_, SessionError>((connection, (send, recv), sas, peer_name))
         })
         .await
         .map_err(|_| SessionError::Timeout(timeout))??;
@@ -304,6 +315,7 @@ impl ClientSession {
             control: (send, recv),
             state,
             sas: Some(sas),
+            peer_name: Some(peer_name),
         })
     }
 
@@ -322,7 +334,9 @@ impl ClientSession {
     }
 
     /// Sau khi Paired: trả connection + 2 chiều control stream để chạy transfer.
-    pub fn into_transfer(mut self) -> Result<(Endpoint, Connection, SendStream, RecvStream), SessionError> {
+    pub fn into_transfer(
+        mut self,
+    ) -> Result<(Endpoint, Connection, SendStream, RecvStream), SessionError> {
         if self.state.state() != PairingState::Paired {
             return Err(SessionError::NotReady);
         }
@@ -338,6 +352,11 @@ impl ClientSession {
 
     pub fn sas(&self) -> Option<&str> {
         self.sas.as_deref()
+    }
+
+    /// Tên máy kia lấy từ HELLO_ACK (máy khách nhận từ máy chủ).
+    pub fn peer_name(&self) -> Option<&str> {
+        self.peer_name.as_deref()
     }
 
     pub fn invitation(&self) -> &Invitation {

@@ -1,23 +1,16 @@
 package dev.vishare.app.ui
 
 import android.content.Context
-import java.util.Locale
 
-/** Chế độ giao diện — [SYSTEM] theo hệ điều hành. */
-enum class ThemeMode { SYSTEM, LIGHT, DARK }
+/** Chế độ giao diện — chỉ SÁNG/TỐI, mặc định TỐI (không theo hệ thống). */
+enum class ThemeMode { DARK, LIGHT }
 
-/** Ngôn ngữ giao diện. */
-enum class Language {
-    VI, EN;
-
-    companion object {
-        fun of(locale: Locale): Language = if (locale.language == "vi") VI else EN
-    }
-}
+/** Ngôn ngữ giao diện — chỉ VI/EN, mặc định VI. */
+enum class Language { VI, EN }
 
 /** Cài đặt UI đang áp dụng. */
 data class UiSettings(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val language: Language = Language.VI,
 )
 
@@ -26,8 +19,9 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("ui_settings", Context.MODE_PRIVATE)
 
     fun load(): UiSettings = UiSettings(
-        themeMode = enumOr(prefs.getString(KEY_THEME, null), ThemeMode.SYSTEM),
-        language = enumOr(prefs.getString(KEY_LANG, null), Language.of(Locale.getDefault())),
+        // Giá trị cũ có thể là "SYSTEM" (đã bỏ) → về DARK.
+        themeMode = enumOr(prefs.getString(KEY_THEME, null), ThemeMode.DARK),
+        language = enumOr(prefs.getString(KEY_LANG, null), Language.VI),
     )
 
     fun save(settings: UiSettings) {

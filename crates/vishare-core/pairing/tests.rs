@@ -38,7 +38,9 @@ async fn connected_pair() -> Pair {
     client_endpoint.set_default_client_config(config::client_config().unwrap());
 
     let (client_conn, server_conn) = tokio::join!(
-        client_endpoint.connect(server_addr, config::SERVER_NAME).unwrap(),
+        client_endpoint
+            .connect(server_addr, config::SERVER_NAME)
+            .unwrap(),
         async {
             server_endpoint
                 .accept()
@@ -122,8 +124,8 @@ async fn mitm_two_sessions_yield_different_sas() {
 
 #[test]
 fn qr_roundtrip_with_optional_group_credentials() {
-    let invitation = sample_invitation()
-        .with_group_credentials("DIRECT-ab-vivo Y02", "p@ss word&+");
+    let invitation =
+        sample_invitation().with_group_credentials("DIRECT-ab-vivo Y02", "p@ss word&+");
     let encoded = invitation.encode();
     assert!(encoded.contains("&ssid=") && encoded.contains("&pass="));
     let decoded = Invitation::decode(&encoded, 0).unwrap();
@@ -295,8 +297,8 @@ async fn reject_drops_sas_and_cancels() {
 /// Ghép nối xong → transfer 1 file qua control stream, đúng đường Android sẽ đi.
 #[tokio::test]
 async fn paired_sessions_transfer_files() {
-    use std::fs;
     use crate::transfer::Control;
+    use std::fs;
 
     let mut host = host().await;
     let payload = host.invitation_payload();
@@ -341,7 +343,11 @@ async fn paired_sessions_transfer_files() {
 
     let send_file_path = send_dir.join("paired.bin");
     let sent = sender.send_file(1, &send_file_path).await.unwrap();
-    let received = receiver.next(Duration::from_secs(10)).await.unwrap().unwrap();
+    let received = receiver
+        .next(Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(sent.blake3, received.blake3);
     assert_eq!(received.filename, "paired.bin");
     assert_eq!(fs::read(destination.join("paired.bin")).unwrap(), bytes);

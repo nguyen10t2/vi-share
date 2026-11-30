@@ -38,22 +38,22 @@ pub fn start_from_fd(
     // SAFETY: Kotlin đã detach fd (quyền sở hữu chuyển sang Rust); socket bị drop = đóng fd đúng 1 lần.
     // Nhận quyền sở hữu TRƯỚC khi validate để mọi nhánh lỗi đều đóng fd, không leak.
     let socket = unsafe { UdpSocket::from_raw_fd(fd) };
-    let requested: SocketAddr = local_addr
-        .parse()
-        .map_err(|source| TransportError::InvalidLocalAddr {
-            addr: local_addr.to_owned(),
-            source,
-        })?;
+    let requested: SocketAddr =
+        local_addr
+            .parse()
+            .map_err(|source| TransportError::InvalidLocalAddr {
+                addr: local_addr.to_owned(),
+                source,
+            })?;
     let bound = socket.local_addr()?;
     let summary = start_from_socket(socket, server_mode)?;
-    Ok(format!("fd={fd} requested={requested} bound={bound} {summary}"))
+    Ok(format!(
+        "fd={fd} requested={requested} bound={bound} {summary}"
+    ))
 }
 
 /// Dựng endpoint từ socket UDP đã bind sẵn (desktop smoke test / test nội bộ).
-pub fn start_from_socket(
-    socket: UdpSocket,
-    server_mode: bool,
-) -> Result<String, TransportError> {
+pub fn start_from_socket(socket: UdpSocket, server_mode: bool) -> Result<String, TransportError> {
     let runtime = state::runtime()?;
     let server_config = if server_mode {
         Some(config::server_config()?)
@@ -91,12 +91,13 @@ pub fn start_from_socket(
 
 /// Client: kết nối tới `remote_addr` và chờ handshake xong.
 pub fn connect_to(remote_addr: &str) -> Result<String, TransportError> {
-    let remote: SocketAddr = remote_addr
-        .parse()
-        .map_err(|source| TransportError::InvalidRemoteAddr {
-            addr: remote_addr.to_owned(),
-            source,
-        })?;
+    let remote: SocketAddr =
+        remote_addr
+            .parse()
+            .map_err(|source| TransportError::InvalidRemoteAddr {
+                addr: remote_addr.to_owned(),
+                source,
+            })?;
     let runtime = state::runtime()?;
     let endpoint = current_endpoint()?;
 

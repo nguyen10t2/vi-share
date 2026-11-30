@@ -19,11 +19,7 @@ pub use state::{PairingState, PairingStateError, Role, StateMachine};
 use quinn::Connection;
 
 /// Tính SAS từ connection hiện hành: cả 2 phía gọi với cùng `sid`/`nonce` sẽ ra cùng số.
-pub fn export_sas(
-    connection: &Connection,
-    sid: &[u8],
-    nonce: &[u8],
-) -> Result<String, SasError> {
+pub fn export_sas(connection: &Connection, sid: &[u8], nonce: &[u8]) -> Result<String, SasError> {
     let context = sas::sas_context(sid, nonce)?;
     let mut output = [0u8; sas::SAS_OUTPUT_LEN];
     connection

@@ -61,10 +61,7 @@ fn oversized_payload_is_rejected() {
     let msg = Msg::HelloAck {
         device_name: "x".repeat(MAX_MESSAGE_SIZE),
     };
-    assert!(matches!(
-        encode(&msg),
-        Err(ProtocolError::TooLarge { .. })
-    ));
+    assert!(matches!(encode(&msg), Err(ProtocolError::TooLarge { .. })));
     assert!(matches!(
         decode(&vec![0u8; MAX_MESSAGE_SIZE + 1]),
         Err(ProtocolError::TooLarge { .. })

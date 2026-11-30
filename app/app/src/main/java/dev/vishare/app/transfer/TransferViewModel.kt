@@ -2,13 +2,13 @@ package dev.vishare.app.transfer
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.vishare.app.ui.Language
 import dev.vishare.app.ui.SettingsStore
 import dev.vishare.app.ui.ThemeMode
 import dev.vishare.app.ui.UiSettings
-import dev.vishare.app.ui.formatSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -21,15 +21,19 @@ import kotlinx.coroutines.launch
 import uniffi.vishare_ffi.ProgressInfo
 import uniffi.vishare_ffi.SessionState
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MVVM logic cho màn transfer: mirror state từ [TransferRunner.snapshot] (1 luồng poll),
  * View ([dev.vishare.app.ui.TransferScreen]) chỉ render + gửi thao tác qua [TransferActions].
+ *
+ * Hết vai trò Nhận/Gửi: sau khi ghép nối, feed 2 chiều — máy nào cũng gửi được,
+ * mục nào cũng hiện chung (gửi/nhận) với tiến độ + tốc độ.
  */
-class TransferViewModel(application: Application) : AndroidViewModel(application), TransferActions {
+class TransferViewModel(private val app: Application) : AndroidViewModel(app), TransferActions {
 
-    private val runner = TransferRunner.get(application)
-    private val store = SettingsStore(application)
+    private val runner = TransferRunner.get(app)
+    private val store = SettingsStore(app)
 
     private val _state = MutableStateFlow(TransferUiState())
     val state: StateFlow<TransferUiState> = _state.asStateFlow()
@@ -38,24 +42,26 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     val uiSettings: StateFlow<UiSettings> = _uiSettings.asStateFlow()
 
     private var pollJob: Job? = null
+    private val nextKey = AtomicLong(0)
     private val accepting = ConcurrentHashMap.newKeySet<ULong>()
     private val pendingTargets = ConcurrentHashMap<ULong, TargetFd>()
+    private val incomingKeys = ConcurrentHashMap<ULong, Long>()
 
-    /** Mốc đo tốc độ: lúc bắt đầu gửi/nhận và byte đã chuyển ở lần poll trước. */
-    private var transferStart = 0L
-    private var lastSent = 0L
-    private var lastSentAt = 0L
-    private var lastSpeed = 0L
-
-    /** Chỉ hiện thanh tiến độ khi transfer thật sự đang chạy (Rust giữ giá trị cũ sau khi xong). */
-    private var transferActive = false
+    /** Mục feed đang truyền (để map tiến độ từ Rust vào đúng mục). */
+    @Volatile private var activeKey: Long? = null
+    /** Mốc đo tốc độ. */
+    @Volatile private var transferStart = 0L
+    @Volatile private var lastSent = 0L
+    @Volatile private var lastSentAt = 0L
 
     init {
         runner.onLog = ::appendLog
         runner.onInvitation = { payload -> _state.update { it.copy(phase = Phase.Hosting, invite = payload) } }
         runner.onSas = { sas -> _state.update { it.copy(sas = sas) } }
-        runner.onPaired = {
-            _state.update { it.copy(phase = Phase.Ready, busy = false) }
+        runner.onPaired = { peer ->
+            _state.update {
+                it.copy(phase = Phase.Connected, peerName = peer ?: "…", invite = null)
+            }
             startSnapshotPolling()
         }
         runner.start()
@@ -71,88 +77,61 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     // ── TransferActions ─────────────────────────────────────────────────────
 
-    override fun receiveOverP2p() = startHost(overLan = false)
-
-    override fun receiveOverLan() = startHost(overLan = true)
-
-    override fun showJoin() {
-        _state.update { it.copy(phase = Phase.Joining, isHost = false) }
+    override fun showMyQr() {
+        _state.update { it.copy(phase = Phase.Hosting, invite = null) }
+        runner.host()
     }
 
-    override fun join() {
-        val payload = _state.value.joinInput.trim()
-        if (payload.isEmpty()) return
-        _state.update { it.copy(phase = Phase.Connecting, isHost = false, busy = true, result = null) }
-        // Mã mời tự chứa thông tin group P2P — runner tự join rồi kết nối.
+    override fun onQrScanned(payload: String) {
+        if (payload.isBlank()) return
+        _state.update { it.copy(phase = Phase.Connecting) }
         runner.client(payload)
     }
 
-    override fun updateJoinInput(value: String) {
-        _state.update { it.copy(joinInput = value) }
+    override fun sendFile(uri: Uri) {
+        val name = queryName(uri)
+        val size = querySize(uri)
+        val key = nextKey.incrementAndGet()
+        activeKey = key
+        transferStart = System.currentTimeMillis()
+        lastSent = 0
+        lastSentAt = 0
+        _state.update { it.copy(transfers = it.transfers + TransferItem(key, name, size, outgoing = true, status = TransferStatus.Sending)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sent = runner.sendUri(uri)
+            activeKey = null
+            _state.update { s ->
+                s.copy(transfers = s.transfers.map {
+                    if (it.key != key) it
+                    else if (sent == null) it.copy(status = TransferStatus.Failed, error = "Không gửi được file")
+                    else it.copy(status = TransferStatus.Done, name = sent.name, size = sent.size)
+                })
+            }
+        }
     }
 
-    override fun cancel() {
+    override fun endSession() {
         pollJob?.cancel()
         pollJob = null
-        transferActive = false
-        // Phiên bị huỷ giữa lúc nhận: xoá file dở (MediaStore row còn IS_PENDING sẽ vô hình).
+        activeKey = null
         pendingTargets.values.forEach { runCatching(it::discard) }
         pendingTargets.clear()
         accepting.clear()
+        incomingKeys.clear()
         runner.reset()
         TransferForegroundService.stop(getApplication())
         _state.update { TransferUiState(logs = it.logs) }
     }
 
-    override fun sendFile(uri: Uri) {
-        // Về Ready để thấy tiến độ/tốc độ; Done chỉ hiển thị khi xong.
-        _state.update {
-            it.copy(phase = Phase.Ready, busy = true, progress = null, result = null, error = null)
-        }
-        transferActive = true
-        transferStart = System.currentTimeMillis()
-        viewModelScope.launch(Dispatchers.IO) {
-            val sent = runner.sendUri(uri)
-            transferActive = false
-            val elapsed = System.currentTimeMillis() - transferStart
-            _state.update {
-                if (sent == null) {
-                    it.copy(busy = false, phase = Phase.Done, error = "Không gửi được file")
-                } else {
-                    it.copy(
-                        busy = false,
-                        phase = Phase.Done,
-                        result = TransferResult(
-                            name = sent.name,
-                            size = sent.size,
-                            speedBytesPerSec = speedOf(sent.size, elapsed),
-                            savedPath = null,
-                        ),
-                    )
-                }
-            }
-        }
+    override fun toggleTheme() {
+        saveSettings(_uiSettings.value.copy(themeMode = if (_uiSettings.value.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK))
     }
 
-    override fun continueAfterDone() {
-        _state.update {
-            it.copy(phase = Phase.Ready, result = null, error = null, progress = null, incoming = null)
-        }
+    override fun toggleLanguage() {
+        saveSettings(_uiSettings.value.copy(language = if (_uiSettings.value.language == Language.VI) Language.EN else Language.VI))
     }
-
-    override fun setThemeMode(mode: ThemeMode) = saveSettings(_uiSettings.value.copy(themeMode = mode))
-
-    override fun setLanguage(language: Language) = saveSettings(_uiSettings.value.copy(language = language))
 
     // ── Nội bộ ──────────────────────────────────────────────────────────────
-
-    private fun startHost(overLan: Boolean) {
-        _state.update {
-            it.copy(phase = Phase.Hosting, isHost = true, invite = null, result = null, progress = null)
-        }
-        TransferForegroundService.start(getApplication())
-        if (overLan) runner.hostLan() else runner.host()
-    }
 
     private fun saveSettings(settings: UiSettings) {
         _uiSettings.value = settings
@@ -163,7 +142,14 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(logs = (it.logs + message).takeLast(LOG_CAP)) }
     }
 
-    /** Một luồng poll duy nhất: snapshot() trả phase + SAS + progress + file đến + kết quả. */
+    private fun queryName(uri: Uri): String =
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+
+    private fun querySize(uri: Uri): Long =
+        app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
+
+    /** Một luồng poll duy nhất: snapshot() trả phase + progress + file đến + kết quả. */
     private fun startSnapshotPolling() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch(Dispatchers.IO) {
@@ -176,86 +162,70 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     private fun applySnapshot(snap: SessionState) {
         val incoming = snap.incoming
-        // Tự động nhận: phiên đã được người dùng mở + đối phương quét QR tại chỗ, nên
-        // hỏi lại từng file chỉ làm chậm. Người dùng vẫn dừng được bằng "Kết thúc".
+        // Tự động nhận: phiên do người dùng mở + đối phương quét QR tại chỗ → không hỏi lại.
         if (incoming != null && accepting.add(incoming.fileId)) {
-            appendLog("tự động nhận: ${incoming.filename} (${formatSize(incoming.size.toLong())})")
+            val key = nextKey.incrementAndGet()
+            incomingKeys[incoming.fileId] = key
+            activeKey = key
+            transferStart = System.currentTimeMillis()
+            lastSent = 0
+            lastSentAt = 0
+            _state.update {
+                it.copy(transfers = it.transfers + TransferItem(
+                    key, incoming.filename, incoming.size.toLong(),
+                    outgoing = false, status = TransferStatus.Receiving,
+                ))
+            }
             accept(incoming.fileId, incoming.filename)
         }
-        // Lỗi transfer (Rust drain 1 lần) — không hiện thì UI kẹt ở thanh tiến độ.
         snap.error?.let { error ->
-            transferActive = false
-            pendingTargets.keys.toList().forEach { pendingTargets.remove(it)?.discard() }
+            activeKey?.let { key -> updateItem(key) { it.copy(status = TransferStatus.Failed, error = error) } }
+            activeKey = null
             appendLog("lỗi transfer: $error")
-            _state.update { it.copy(phase = Phase.Done, error = error, progress = null) }
             return
         }
-        val done = snap.completed.lastOrNull()
-        if (done != null) transferActive = false
-        val result = done?.let { d ->
-            pendingTargets.remove(d.fileId)?.let { target ->
-                target.commit()
-                val elapsed = System.currentTimeMillis() - transferStart
-                TransferResult(
-                    name = d.filename,
-                    size = d.size.toLong(),
-                    speedBytesPerSec = speedOf(d.size.toLong(), elapsed),
-                    savedPath = target.path(),
-                )
-            } ?: TransferResult(d.filename, d.size.toLong(), lastSpeed, savedPath = null)
+        snap.completed.forEach { d ->
+            val key = incomingKeys.remove(d.fileId)
+            val target = pendingTargets.remove(d.fileId)
+            target?.commit()
+            val path = target?.path()
+            if (key != null) {
+                updateItem(key) {
+                    it.copy(status = TransferStatus.Done, name = d.filename, size = d.size.toLong(), savedPath = path)
+                }
+            }
+            activeKey = null
         }
-        val transferring = snap.progress?.takeIf { it.total > 0u }?.let(::measure)
-        _state.update { s ->
-            s.copy(
-                sas = snap.sas.ifEmpty { s.sas },
-                // Chỉ hiện thanh tiến độ khi transfer đang chạy — xong là tắt để không
-                // còn thanh "treo" ở 100% (Rust vẫn giữ giá trị cũ sau khi hoàn tất).
-                progress = if (transferActive && done == null) transferring else null,
-                incoming = incoming?.let { IncomingFile(it.filename, it.size.toLong(), it.blake3) },
-                result = result ?: s.result,
-                phase = when {
-                    done != null -> Phase.Done
-                    // File mới đến sau khi Done → quay lại màn đang truyền để thấy tiến độ.
-                    incoming != null && s.phase == Phase.Done -> Phase.Ready
-                    else -> s.phase
-                },
-            )
-        }
+        snap.progress?.takeIf { it.total > 0u }?.let(::applyProgress)
     }
 
-    /** Tốc độ tức thời từ 2 lần poll liên tiếp; giữ giá trị cũ nếu chưa đủ 1 tick. */
-    private fun measure(progress: ProgressInfo): TransferProgress {
+    private fun applyProgress(progress: ProgressInfo) {
+        val key = activeKey ?: return
         val now = System.currentTimeMillis()
         val sent = progress.sent.toLong()
         val speed = if (lastSentAt > 0 && now > lastSentAt && sent >= lastSent) {
             (sent - lastSent) * 1000 / (now - lastSentAt)
-        } else {
-            lastSpeed
-        }
+        } else 0L
         lastSent = sent
         lastSentAt = now
-        lastSpeed = speed
-        return TransferProgress(progress.filename, sent, progress.total.toLong(), speed)
+        updateItem(key) { it.copy(sent = sent, size = progress.total.toLong(), speedBytesPerSec = speed) }
     }
 
-    private fun speedOf(bytes: Long, elapsedMs: Long): Long =
-        if (elapsedMs > 0) bytes * 1000 / elapsedMs else 0L
-
-    /** Mở file đích rồi bàn fd cho Rust; [pendingTargets] chốt/xoá khi xong hoặc huỷ. */
+    /** Mở file đích rồi bàn fd cho Rust; commit/discard khi xong hoặc huỷ. */
     private fun accept(fileId: ULong, name: String) {
-        transferActive = true
-        transferStart = System.currentTimeMillis()
-        lastSent = 0
-        lastSentAt = 0
-        lastSpeed = 0
         viewModelScope.launch(Dispatchers.IO) {
             val target = runner.prepareTarget(name)
             pendingTargets[fileId] = target
             if (!runner.acceptRequest(fileId, target.fd)) {
                 pendingTargets.remove(fileId)?.discard()
-                appendLog("nhận thất bại: $name")
+                val key = incomingKeys.remove(fileId)
+                if (key != null) updateItem(key) { it.copy(status = TransferStatus.Failed, error = "Nhận thất bại") }
             }
         }
+    }
+
+    private fun updateItem(key: Long, transform: (TransferItem) -> TransferItem) {
+        _state.update { s -> s.copy(transfers = s.transfers.map { if (it.key == key) transform(it) else it }) }
     }
 
     private companion object {

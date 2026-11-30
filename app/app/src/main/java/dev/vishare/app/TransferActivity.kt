@@ -1,11 +1,17 @@
 package dev.vishare.app
 
-import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import dev.vishare.app.transfer.TransferViewModel
 import dev.vishare.app.ui.Strings
@@ -24,15 +30,30 @@ class TransferActivity : ComponentActivity() {
         setContent {
             val state by viewModel.state.collectAsState()
             val settings by viewModel.uiSettings.collectAsState()
+            val permissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions(),
+            ) {}
+            // Xin quyền khi mở app: P2P cần NEARBY_WIFI_DEVICES (13+) / ACCESS_FINE_LOCATION,
+            // quét QR cần CAMERA. Thiếu quyền thì createGroup/scan sẽ fail.
+            LaunchedEffect(Unit) {
+                val missing = requiredPermissions().filter {
+                    ContextCompat.checkSelfPermission(this@TransferActivity, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+            }
             ViShareTheme(themeMode = settings.themeMode) {
                 TransferScreen(
                     state = state,
                     strings = Strings.of(settings.language),
                     settings = settings,
                     actions = viewModel,
-                    onOpenPoc = { startActivity(Intent(this, MainActivity::class.java)) },
                 )
             }
         }
+    }
+
+    private fun requiredPermissions(): List<String> = buildList {
+        add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.CAMERA)
     }
 }

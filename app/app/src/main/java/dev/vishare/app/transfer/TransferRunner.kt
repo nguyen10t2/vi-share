@@ -45,7 +45,8 @@ class TransferRunner private constructor(context: Context) {
     var onLog: (String) -> Unit = {}
     var onInvitation: (String) -> Unit = {}
     var onSas: (String) -> Unit = {}
-    var onPaired: () -> Unit = {}
+    /** Ghép nối thành công — kèm tên máy kia (từ HELLO) để UI hiện "Đã kết nối với X". */
+    var onPaired: (peerName: String?) -> Unit = {}
 
     private val executor = Executors.newCachedThreadPool()
     private val started = AtomicBoolean(false)
@@ -112,6 +113,8 @@ class TransferRunner private constructor(context: Context) {
         closeSession()
         role = ROLE_HOST
         p2p.requestGroupCredentials { ssid, pass -> groupCredentials = ssid to pass }
+        // Dọn nhóm cũ (nếu còn) để createGroup không fail "already exists" → không sinh QR.
+        p2p.removeGroup()
         p2p.createGroup()
     }
 
@@ -307,7 +310,7 @@ class TransferRunner private constructor(context: Context) {
                     active.accept(TestConfig.ACCEPT_TIMEOUT_SEC.toUInt())
                     log("accept: ok SAS=${active.sas()} state=${active.state()}")
                     onSas(active.sas())
-                    onPaired()
+                    onPaired(active.peerName())
                     runAutoTransfer()
                 } catch (error: Exception) {
                     log("accept failed: ${error.javaClass.simpleName}:${error.message}")
@@ -326,7 +329,7 @@ class TransferRunner private constructor(context: Context) {
                 active.connect(CONFIRM_TIMEOUT_SEC)
                 log("connect: ok SAS=${active.sas()} state=${active.state()}")
                 onSas(active.sas())
-                onPaired()
+                onPaired(active.peerName())
                 runAutoTransfer()
             } catch (error: Exception) {
                 log("connect failed: ${error.javaClass.simpleName}:${error.message}")
@@ -390,7 +393,8 @@ class TransferRunner private constructor(context: Context) {
 
     companion object {
         private const val TAG = "ViShareTransfer"
-        private const val DEVICE_NAME = "ViShare PoC"
+        // Tên thiết bị = model máy để 2 bên phân biệt được nhau trên UI.
+        private val DEVICE_NAME: String = Build.MODEL.ifBlank { "ViShare" }
         private const val ROLE_HOST = "host"
         private const val ROLE_CLIENT = "client"
         private const val SAMPLE_SIZE = 1_048_576

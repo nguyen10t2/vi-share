@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use quinn::{Connection, RecvStream, SendStream};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::protocol::{self, Msg, RejectReason};
@@ -199,7 +199,11 @@ pub struct Sender {
 
 impl Sender {
     pub fn new(connection: Connection, control: Arc<Control>) -> Self {
-        Self { connection, control, progress: TransferProgress::default() }
+        Self {
+            connection,
+            control,
+            progress: TransferProgress::default(),
+        }
     }
 
     pub fn progress(&self) -> TransferProgress {
@@ -238,9 +242,7 @@ impl Sender {
     ) -> Result<Completed, TransferError> {
         // SAFETY: quyền sở hữu FD chuyển sang Rust; File drop = đóng FD đúng 1 lần.
         let file = unsafe { File::from_raw_fd(fd) };
-        let result = self
-            .send_file_stream(file_id, filename.into(), file)
-            .await;
+        let result = self.send_file_stream(file_id, filename.into(), file).await;
         self.control.unregister(file_id);
         result
     }
@@ -439,7 +441,8 @@ impl Receiver {
                     let answers = Arc::clone(&answers);
                     let progress = progress.clone();
                     tokio::spawn(async move {
-                        let result = resolve(control, streams, incoming, answer_rx, answers, progress).await;
+                        let result =
+                            resolve(control, streams, incoming, answer_rx, answers, progress).await;
                         let _ = out.send(result).await;
                     });
                 }
@@ -530,9 +533,7 @@ async fn resolve(
             receive_after_accept(control, streams, incoming, target, progress.clone()).await
         }
         Ok(Ok(Answer::Reject(reason))) => {
-            let _ = control
-                .send(&Msg::TransferReject { file_id, reason })
-                .await;
+            let _ = control.send(&Msg::TransferReject { file_id, reason }).await;
             Err(TransferError::Rejected(reason))
         }
         // Sender bị drop = Receiver đã hủy → coi như đóng.
@@ -701,7 +702,8 @@ fn open_target(target: &Target) -> Result<File, TransferError> {
     }
 }
 
-fn hash_reader(file: &mut File) -> Result<[u8; 32], std::io::Error> {    let mut hasher = blake3::Hasher::new();
+fn hash_reader(file: &mut File) -> Result<[u8; 32], std::io::Error> {
+    let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0u8; DATA_CHUNK];
     loop {
         let read = file.read(&mut buffer)?;

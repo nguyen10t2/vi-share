@@ -5,9 +5,15 @@ use std::time::Duration;
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
     #[error("địa chỉ local '{addr}' không hợp lệ: {source}")]
-    InvalidLocalAddr { addr: String, source: AddrParseError },
+    InvalidLocalAddr {
+        addr: String,
+        source: AddrParseError,
+    },
     #[error("địa chỉ remote '{addr}' không hợp lệ: {source}")]
-    InvalidRemoteAddr { addr: String, source: AddrParseError },
+    InvalidRemoteAddr {
+        addr: String,
+        source: AddrParseError,
+    },
     #[error("endpoint đã được khởi động trước đó")]
     AlreadyStarted,
     #[error("endpoint chưa được khởi động")]

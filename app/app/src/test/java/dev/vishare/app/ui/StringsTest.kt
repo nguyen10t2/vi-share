@@ -16,8 +16,8 @@ class StringsTest {
 
     @Test
     fun languages_actually_differ() {
-        assertNotEquals(Strings.vi.btnReceive, Strings.en.btnReceive)
-        assertNotEquals(Strings.vi.statusReady, Strings.en.statusReady)
+        assertNotEquals(Strings.vi.heroTitle, Strings.en.heroTitle)
+        assertNotEquals(Strings.vi.btnScan, Strings.en.btnScan)
     }
 
     @Test
