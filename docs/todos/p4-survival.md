@@ -35,7 +35,9 @@
 - [ ] Kết luận idle: keep-alive có đủ giữ group qua mốc 150 giây không
 - [ ] Ghi kết luận vào [`../android-networking.md`](../android-networking.md) §6.3
 
-## Kết luận PoC (điền sau khi chạy)
+## Kết luận PoC (cập nhật một phần)
+
+Kết quả 200 MB được ghi tại [`phase-4-android-integration.md`](phase-4-android-integration.md); các dòng chưa đo bên dưới vẫn là mẫu, không phải kết quả.
 
 ```text
 Screen-off transfer:       3/3 / x/y (ghi % fail)
@@ -43,6 +45,6 @@ Idle 150s + keep-alive:    group sống / chết
 Idle 150s không keep-alive: group sống / chết
 Cài đặt OEM ảnh hưởng:     (ghi)
 Bước bổ sung cần thiết:    (ghi / không)
-Trạng thái thực thi:        CHƯA CHẠY — cần app Android và thiết bị thật
+Trạng thái thực thi:        MỘT PHẦN — 200 MB, màn hình A tắt 18:25:15–18:26:10 (55 giây), MD5 khớp; chưa đạt tiêu chí ≥1 phút/500 MB/3 lần; idle chưa đo
 Thiết bị thực địa:          Xiaomi 2201117SG / Android 13 + OPPO PLD110 / Android 16
 ```

@@ -1,10 +1,9 @@
 # Android Networking Integration — ViShare
 
-> Trạng thái: **Research** — không có code triển khai.
-> Cập nhật Phase 0: workspace desktop skeleton đã build; kết luận P1/P4 chưa có bằng chứng thiết bị và phải giữ label `[Assumption]`.
+> Trạng thái: nghiên cứu ban đầu, bổ sung bằng chứng P1–P3 và triển khai Android; P4 mới có một lần đo screen-off, chưa hoàn tất ma trận. Các phương án `[Recommendation]` không mặc nhiên là tính năng đã triển khai.
 > Ngày: 2026-11-21. Nguồn: developer.android.com, AOSP (android.googlesource.com), kernel source, docs.rs.
 > Quy ước: **[Fact]** kiểm chứng nguồn chính thức · **[Assumption]** hợp lý nhưng chưa kiểm chứng thực địa · **[Recommendation]** đề xuất thiết kế.
-> **Điểm quan trọng nhất của tài liệu này:** Android **không** tự động định tuyến UDP vào Wi-Fi Direct network khi có mobile data/STA Wi-Fi — và route "hiện đại" tưởng tồn tại (`WifiP2pNetworkSpecifier`) **không tồn tại** (§2).
+> **Điểm quan trọng:** định tuyến phụ thuộc thiết bị và cấu hình; P1 ghi nhận UDP client auto-bind đi qua P2P có điều kiện, không chứng minh mọi thiết bị. `WifiP2pNetworkSpecifier` không tồn tại (§2).
 
 ---
 
@@ -36,7 +35,7 @@ B: discoverPeers → connect(WifiP2pConfig(deviceAddress))
 
 ### 1.3 Địa chỉ IP — hai cảnh báo [Fact]
 
-1. **GO IP `192.168.49.1`** hardcode trong AOSP (`WifiP2pServiceImpl.GO_EAPOL_IP_ADDRESS`; client nhận DHCP từ `192.168.49.128–254`). **Không** nằm trong reference docs công khai. **[Recommendation]** Chỉ dùng làm kỳ vọng chẩn đoán; lấy địa chỉ thật ở runtime (dưới).
+1. **GO IP `192.168.49.1`** từng được quan sát trên một số thiết bị; không phải hợp đồng của Android SDK. Không dựa vào địa chỉ hoặc dải DHCP cố định: xác định địa chỉ thực lúc chạy (dưới).
 2. **`WifiP2pInfo.groupOwnerAddress` bị anonymize (địa chỉ toàn số 0) trên chính máy GO** nếu không có quyền `LOCAL_MAC_ADDRESS` (quyền không cấp cho app thường — docs của `WifiP2pManager` nêu rõ; AOSP xử lý bằng cách "avoid a crash" với địa chỉ zeroes).
    - **[Recommendation]** Máy GO (A): lấy địa chỉ của mình từ `NetworkInterface`/`LinkProperties` của interface `WifiP2pGroup.getInterface()` — **không** dùng `groupOwnerAddress`. Địa chỉ này là giá trị `addr` trong QR.
    - Máy client (B): dùng `groupOwnerAddress` bình thường.
@@ -80,7 +79,7 @@ Nhiều tài liệu cộng đồng nhắc `WifiP2pNetworkSpecifier` + `Connectiv
 **[Recommendation]** PoC phải in ra `allNetworks.map { getLinkProperties(it).interfaceName }` trên từng thiết bị mục tiêu:
 
 - Nếu tồn tại network có `LinkProperties.interfaceName == WifiP2pGroup.getInterface()` → dùng `network.bindSocket(...)` — chính xác, ưu tiên.
-- Nếu không → dựa vào local-network routing (§5) + bind socket vào địa chỉ p2p — đây là cách stock AOSP thiết kế để hoạt động.
+- Nếu không → host bind địa chỉ P2P để nhận, client auto-bind và dựa vào local-network routing (§5); kết quả egress chỉ được xác nhận có điều kiện trên máy P1.
 
 Đối sánh khoá: `WifiP2pGroup.getInterface()` vs `ConnectivityManager.getLinkProperties(network).interfaceName`. **Không** lọc bằng `TRANSPORT_WIFI` (không đáng tin cho P2P).
 
@@ -129,14 +128,16 @@ quinn::Endpoint::new(
 
 **[Fact]** `Endpoint::new` là API chính thức cho socket tùy chỉnh — **không** cần `AsyncUdpSocket`, không fork Quinn. (`Endpoint::new_with_abstract_socket` chỉ cho trường hợp socket abstract.)
 
-### 4.2 Luồng bàn giao — [Recommendation] phương án chọn
+### 4.2 Luồng bàn giao — host và PoC
+
+`Session` Android hiện bàn giao socket host từ Kotlin; client `Session` tạo endpoint trong Rust. PoC smoke còn có client socket Kotlin auto-bind.
 
 ```text
 Kotlin:
-  DatagramSocket().apply { bind(InetSocketAddress(p2pLocalAddr, port)) }   // chưa connect
-  network?.bindSocket(ParcelFileDescriptor.fromDatagramSocket(s).getFd())   // API 23; nếu có Network (§2.2)
-  fd = ParcelFileDescriptor.fromDatagramSocket(s).detachFd()                // API 12
-  // SAU detachFd(): Kotlin KHÔNG ĐƯỢC close socket
+  s = serverSocket(p2pLocalAddr, port) // host; client dùng DatagramSocket() auto-bind
+  // Nếu tìm được Network, thử bindSocket trên PFD dup rồi đóng PFD đó.
+  fd = ParcelFileDescriptor.fromDatagramSocket(s).detachFd()
+  s.close() // đóng fd Java gốc; Rust sở hữu dup riêng
   core.startEndpoint(fd: Int, ...)                                          // qua UniFFI (fd = i32 thuần)
 
 Rust:
@@ -150,7 +151,7 @@ Rust:
 
 ### 4.3 Địa chỉ bind
 
-Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ ≠ chọn network routing, nhưng cả hai bước (bind địa chỉ + bind network) cùng cho một mục tiêu: traffic ra đúng interface p2p. Port ghi vào QR.
+Host bind `(IP P2P, port)` để nhận; client dùng socket auto-bind, không bind IP P2P tường minh vì P1 ghi nhận cách đó không hoạt động cho egress. Bind địa chỉ không đồng nghĩa chọn network routing. Port host ghi vào QR.
 
 ---
 
@@ -164,7 +165,7 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 
 **[Assumption]** Trên Android 11+ stock, UDP chưa bind tới subnet `192.168.49.0/24` *có thể* vẫn ra interface p2p nhờ rule 20000. Nhưng thực địa ghi nhận blackhole qua mobile data — cơ chế nghi vấn: OEM/Android ≤ 10 thiếu local-network handling, race route chưa kịp cài khi DHCP xong, group teardown giữa chừng, VPN app cài rule ưu tiên cao hơn.
 
-**[Recommendation]** Contract = **bind tường minh** (deterministic, version-proof), PoC ghi nhận thiết bị nào đi path nào (so `dumpsys connectivity`/`ip rule` + counter trên interface). Không dựa vào default routing ngay cả khi có vẻ hoạt động.
+**[Recommendation lịch sử, không phải triển khai hiện tại]** Bind tường minh từng được đề xuất để tăng tính xác định; P1 không xác nhận được cách này cho client. Hiện client auto-bind và dựa vào local-network routing; cần đo egress trên từng thiết bị mục tiêu, không coi kết quả là version-proof.
 
 **STA + P2P concurrency [Fact + Assumption]:** concurrency là kỳ vọng chính thức, nhưng AOSP có đoạn "temporarily disconnect wifi" khi P2P operations — STA có thể rớt ngắn lúc tạo group. Không có API query STA+P2P concurrency (`isStaConcurrencyForLocalOnlyConnectionsSupported()` là STA+STA). PoC probe runtime.
 
@@ -200,6 +201,7 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 - **[Fact — AOSP]** P2P interface có idle shutdown timeout **150 giây** (`P2P_INTERFACE_IDLE_SHUTDOWN_TIMEOUT_MS`) + group idle timers; framework toggle P2P power save quanh DHCP.
   → **[Recommendation]** FGS + WifiLock + QUIC `keep_alive_interval` ~10s khi transferring; kỳ vọng drop nếu group idle quá lâu.
 - `MulticastLock`: không cần (QUIC unicast).
+- Đã ghi nhận một lần truyền 200 MB khi màn hình A tắt từ 18:25:15 đến 18:26:10 (55 giây); chưa đạt yêu cầu ≥ 1 phút và chưa đo idle 150 giây hoặc lặp 3 lần (`todos/p4-survival.md`).
 
 ### 6.4 Tóm tắt hành vi theo phiên bản — [Fact]
 
@@ -222,7 +224,7 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 | Discovery bị throttle/OEM quirk | [Assumption] | Join-by-credentials (API 29) là đường dự phòng bỏ discovery |
 | Mất kết nối khi tắt màn hình | [Fact] power save + idle shutdown trong AOSP | FGS + WifiLock + keep-alive (§6.3) |
 | **OEM chặn P2P**: Xiaomi V2217 (Android 12) `createGroup`/`discoverPeers` trả `failed=0` dù có quyền + location ON; OPPO PLD110 (Android 16) chạy bình thường | [Fact] 2026-11-28 | Fallback Wi-Fi LAN: host bind `wlan0` address, quảng bá qua QR (`LAN_HOST`/`LAN_CLIENT` trong `TransferRunner`) |
-| P2P **không** hiện `Network` trong `getAllNetworks()` (chỉ `wlan0`) — `network.bindSocket` là no-op, bind địa chỉ p2p vẫn hoạt động | [Fact] 2026-11-28 | Đúng fallback §2.2/§3 — không cần `SO_BINDTODEVICE` |
+| P2P không hiện `Network` trong `getAllNetworks()` trên các máy P1 | [Fact] kết quả có điều kiện | Không gọi `bindSocket` khi không tìm thấy Network; host bind IP P2P, client auto-bind (§4) |
 | Máy 32-bit (armeabi-v7a) không load được `.so` nếu APK chỉ có arm64 | [Fact] | Build cả 2 ABI (`build.gradle.kts`) |
 
 ---
@@ -232,7 +234,7 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 1. **Manifest** đúng §6.1.
 2. **Kết nối:** A `createGroup()`; B `discoverPeers` → `connect(...)`, hoặc join-by-credentials (`WifiP2pConfig.Builder`, API 29+). Nghe `WIFI_P2P_CONNECTION_CHANGED_ACTION` (`RECEIVER_NOT_EXPORTED`) → `requestConnectionInfo` + `requestGroupInfo`.
 3. **Địa chỉ:** B → `groupOwnerAddress`; A → địa chỉ từ interface `WifiP2pGroup.getInterface()` (né anonymize). QR chứa địa chỉ A.
-4. **Socket:** Kotlin `DatagramSocket` → bind `(p2pLocalAddr, port)` → probe `allNetworks` khớp `interfaceName` (§2.2) → nếu có `network.bindSocket(fd)` → `detachFd()` → `Int` qua UniFFI.
+4. **Socket:** host Kotlin bind `(p2pLocalAddr, port)` → probe `allNetworks` khớp interface → nếu có thì thử `network.bindSocket(fd)` → `detachFd()` dup, đóng socket Java gốc → `Int` qua UniFFI. Client `Session` tạo endpoint auto-bind trong Rust.
 5. **Rust/Quinn:** `UdpSocket::from_raw_fd(fd)` → `Endpoint::new(..., quinn::default_runtime().unwrap())` — không custom socket abstraction.
 6. **Lifecycle:** FGS `connectedDevice` từ user action; `WifiLock` trong lúc transfer.
 
@@ -247,7 +249,7 @@ Bind socket vào `(địa chỉ IP p2p của máy, port)` — bind địa chỉ 
 
 ## 9. Open items (chưa kết luận — phải PoC)
 
-1. ~~**[Assumption]** P2P group có hiện thành `Network` trong `getAllNetworks()` không (§2.2)~~ **Đã kết luận [Fact] 2026-11-28:** không hiện (chỉ `wlan0`); `bindSocket` no-op, bind địa chỉ p2p vẫn chạy OK (§7).
+1. **P1 trên thiết bị đã đo:** không thấy P2P `Network`; client auto-bind echo có điều kiện, bind IP P2P cho egress không hoạt động. Chưa thể suy rộng cho mọi OEM (§2.2, §7).
 2. SELinux với `SO_BINDTODEVICE` trên từng OEM (chỉ liên quan fallback).
 3. Hành vi trên Android ≤ 10 (chưa kiểm local-network routing) — **[Recommendation]** đặt minSdk = 26+ và chỉ cam kết test từ Android 11.
 4. Bất kỳ thiết kế nào nhắc `WifiP2pNetworkSpecifier` → coi là bug (§2.1).

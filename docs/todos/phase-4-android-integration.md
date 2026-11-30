@@ -3,7 +3,9 @@
 > Todo chi tiết. Kế hoạch: [`../implementation-plan.md`](../implementation-plan.md) §2 Phase 4.
 > Tài liệu nền: [`../android-networking.md`](../android-networking.md) §8 (luồng tích hợp tối thiểu), [`../dependencies.md`](../dependencies.md) §5 (FFI). Kết luận P1–P4 phải sẵn trước.
 
-## UI + Headless transfer MVP — **luồng production chạy xong trên 2 máy thật (2026-11-29)**
+## UI + Headless transfer MVP — ghi nhận lịch sử trên 2 máy thật (2026-11-29)
+
+Kết quả dưới đây là quan sát lịch sử, không xác nhận các thay đổi working tree hiện tại đã được chạy lại. UI hiện có danh sách transfer, tốc độ và trạng thái lỗi; API lời mời/nhóm có thêm thông tin băng và hạn mã.
 
 UI chính: `TransferActivity` (shell) + `ui/TransferScreen` (thuần Compose) +
 `transfer/TransferViewModel` (MVVM — `StateFlow<TransferUiState>` + `TransferActions`).
@@ -103,14 +105,14 @@ Chưa test file ≥ 1 GB (đã test 200 MB).
     Giờ tín hiệu duy nhất là broadcast `WIFI_P2P_CONNECTION_CHANGED_ACTION` với
     `groupFormed=true`; `TransferRunner` chỉ coi đó là tín hiệu khi `role == client`
     (máy A nhận nhóm qua `onGroupFormed`).
-- [x] Socket handover đúng kết luận P1: `DatagramSocket` bind `(ipP2p, port)` → (nếu có) `network.bindSocket` → `detachFd()` → `Session.hostFromFd(fd, ...)`
+- [x] Socket handover: host bind `(ipP2p, port)`, client auto-bind; thử `network.bindSocket` nếu có Network → `detachFd()` dup, đóng socket Java gốc → Rust sở hữu FD
 - [x] Permissions runtime (Android 13+: `NEARBY_WIFI_DEVICES`; cũ hơn: `ACCESS_FINE_LOCATION`)
 
 ## 3. Kotlin — lifecycle & file
 
 - [x] FGS `foregroundServiceType="connectedDevice"` + `WifiLock` — **đã làm** (`TransferForegroundService`:
   FGS + WifiLock HIGH_PERF + partial wake lock; QUIC keep-alive 10s ở `transport/config.rs`).
-  Đo P4 trên thiết bị: xem mục 5 (200 MB, màn hình tắt, MD5 khớp).
+  Đo P4 một phần trên thiết bị: xem mục 5 (200 MB, màn hình tắt 55 giây, MD5 khớp).
 - [x] File I/O: gửi — **SAF picker** (`OpenDocument`) mở FD nguồn → `request_transfer(fd, ...)`;
   nhận — **`Download/ViShare/`** (thư mục công khai, mở được từ app Files/Downloads):
   Android 10+ dùng `MediaStore.Downloads` + `RELATIVE_PATH` + `IS_PENDING` (chốt `IS_PENDING=0`
@@ -137,8 +139,8 @@ Chưa test file ≥ 1 GB (đã test 200 MB).
 - [x] Pairing hoàn tất bằng QR + SAS giữa 2 máy Android — **đạt 2026-11-29 trên P2P thật**
   (B join-by-credentials từ payload, SAS khớp `6570 7905`, Paired không cần bấm gì)
 - [ ] Chia sẻ file ≥ 1 GB với **mobile data + STA Wi-Fi bật**
-- [x] Transfer sống qua màn hình tắt ≥ 1 phút (P4) — **đo 2026-11-29**: file 200 MB,
-  tắt màn hình A lúc 18:25:15 (Asleep), hoàn tất 18:26:10, MD5 `3566de3a…eb9b` khớp 2 đầu
+- [ ] Transfer sống qua màn hình tắt ≥ 1 phút (P4) — **đo 2026-11-29**: file 200 MB,
+  tắt màn hình A lúc 18:25:15 (Asleep), hoàn tất 18:26:10 (55 giây), MD5 `3566de3a…eb9b` khớp 2 đầu; chưa đủ ≥ 1 phút
 - [ ] Từ chối transfer → không byte nào được ghi (đã có test desktop, chưa chạy trên máy)
 - [x] File nhận mở/đọc được, digest khớp — MD5 + BLAKE3 giống hệt 2 đầu
   (`Download/ViShare/big.bin`, 20,971,520 B, MD5 `9c9a1ab4…3b822`)
@@ -147,4 +149,4 @@ Chưa test file ≥ 1 GB (đã test 200 MB).
 ## Done when
 
 - [ ] Toàn bộ acceptance trên đạt → **MVP hoàn tất**
-- [ ] Không secret trong logcat ở mọi mức log
+- [ ] Không secret trong logcat ở mọi mức log — hiện `TransferRunner` log invitation (gồm nonce và có thể passphrase) và SAS.

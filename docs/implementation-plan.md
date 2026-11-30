@@ -1,6 +1,6 @@
 # Implementation Plan — ViShare
 
-> Trạng thái: **Phase 1–3 desktop core đã xong** — identity/TLS pin, pairing QR+SAS, transfer engine + test loopback (`cargo test` xanh). **FFI `Session` + headless transfer 2 máy thật đã chạy xong (2026-11-28)** — QR → SAS → Paired → truyền file qua FD, MD5/BLAKE3 khớp 2 đầu. UI và P4 screen-off còn chờ; kênh lời mời **QR only** (đã bỏ BLE). Build APK đóng cả `arm64-v8a` + `armeabi-v7a` (máy test có 32-bit). Chi tiết: [`todos/phase-4-android-integration.md`](todos/phase-4-android-integration.md).
+> Trạng thái đối chiếu mã: core, FFI, UI Android và transfer đã triển khai; resume chưa triển khai, SAS tự xác nhận và file tự nhận. Có ghi nhận transfer trên hai máy; P4 mới đo screen-off 55 giây, chưa đạt toàn bộ tiêu chí. MVP/hardening chưa hoàn tất. Chi tiết: [`todos/phase-4-android-integration.md`](todos/phase-4-android-integration.md), [`todos/p4-survival.md`](todos/p4-survival.md).
 > Ngày: 2026-11-21. Quy ước: **[Fact]** · **[Assumption]** · **[Recommendation]** như các tài liệu cùng bộ.
 > Nguyên tắc: PoC những phần rủi ro nhất **trước**, core test được trên desktop **trước khi** đụng Android, MVP = chia sẻ 1 file giữa 2 máy thật.
 > **Todo checklist chi tiết từng phase/PoC: [`todos/`](todos/)** (tick trực tiếp khi triển khai).
@@ -9,7 +9,7 @@
 
 ## 1. PoC trước khi triển khai (bắt buộc)
 
-Bốn câu hỏi chưa có câu trả lời chắc chắn trong tài liệu chính thức — **không bắt tay code sản phẩm cho tới khi PoC trả lời**:
+Kế hoạch ban đầu đặt bốn câu hỏi trước khi code sản phẩm. Thực tế P1–P3 có kết quả, P4 mới một phần; các yêu cầu và acceptance dưới đây là mục tiêu, không phải khẳng định đã hoàn tất:
 
 | # | PoC | Rủi ro nếu không làm | Kết luận cần đạt |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Bốn câu hỏi chưa có câu trả lời chắc chắn trong tài liệu chí
 | **P3** | **SAS parity** — 2 máy thật, handshake TLS, `export_keying_material` hai phía cho ra cùng giá trị, hiển thị cùng "1234 5678" | Nếu lệch (sai context/label/len) → pairing fail bí ẩn | Xác nhận exporter đồng thuận trên thiết bị thật |
 | **P4** | **Screen-off / idle survival** — transfer file lớn với màn hình tắt ≥ 1 phút; FGS `connectedDevice` + `WifiLock` + QUIC keep-alive | P2P idle shutdown 150s (AOSP) nuốt transfer (`android-networking.md` §6.3) | Bộ giữ kết nối có đủ không; cần thêm bước nào |
 
-**Thứ tự:** P1 → P2 (có thể song song) → P3 → P4. Mỗi PoC là app test tối giản, **không** đi vào codebase sản phẩm.
+**Thứ tự dự kiến ban đầu:** P1 → P2 (có thể song song) → P3 → P4. Thực tế PoC và mã sản phẩm cùng nằm trong repo; xem checklist để biết kết quả.
 
 ---
 
@@ -156,7 +156,7 @@ MVP = xong Phase 4 với acceptance criteria đạt
 | UniFFI proc-macro thay đổi API | FFI phải sửa | Ghim `~0.32`; FFI là lớp mỏng |
 | Quinn 0.12 ra mắt | Nâng cấp sau MVP | API ổn định giữa 0.11→0.12 dự kiến nhỏ; không block |
 | P2P idle shutdown / OEM power save | Transfer ngầm bị cắt | P4; FGS + WifiLock + keep-alive; báo UI rõ khi mất nhóm |
-| Người dùng bỏ qua so SAS | Mất lớp xác thực peer | UI bắt buộc chọn Khớp/Không khớp (không có nút "bỏ qua"); cảnh báo rõ |
+| Người dùng bỏ qua so SAS | Mất lớp xác thực peer bằng người | Hiện tự xác nhận; đề xuất bổ sung bước Khớp/Không khớp chặn luồng nếu cần bảo đảm này |
 
 ---
 
@@ -170,7 +170,7 @@ Các câu hoàn thành #1–#7: `pairing-protocol.md` §10, `architecture.md` §
 
 ## 7. Ngoài phạm vi MVP (không đưa vào roadmap gần)
 
-- Resume nâng cao (checkpoint BLAKE3 song song nhiều offset) — MVP chỉ resume offset.
+- Resume nâng cao (checkpoint BLAKE3 song song nhiều offset); ngay cả resume offset cơ bản hiện cũng chưa triển khai.
 - Nhiều thiết bị / nhiều session song song.
 - Trusted device, lịch sử transfer, tài khoản.
 - Wi-Fi Aware / hotspot thay Wi-Fi Direct.

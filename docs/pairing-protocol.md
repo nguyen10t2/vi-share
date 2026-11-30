@@ -1,6 +1,6 @@
 # Temporary Pairing Protocol — ViShare
 
-> Trạng thái: **Research** — không có code triển khai.
+> Trạng thái: thiết kế pairing ban đầu; core đã triển khai QR, pin, exporter và state machine. FFI Android hiện tự gọi confirm ở cả hai phía, UI chỉ hiển thị SAS và không chặn để người dùng xác nhận. Vì vậy các bước xác nhận thủ công và bảo đảm dựa trên chúng bên dưới là **mục tiêu thiết kế**, không phải bảo đảm của ứng dụng hiện tại; xem `security.md` §6 và `todos/phase-4-android-integration.md`.
 > Ngày: 2026-11-21. Mọi API trong tài liệu đã kiểm tra trên docs.rs của đúng phiên bản phát hành (quinn 0.11.12, rustls 0.23, rcgen 0.14).
 > Quy ước: **[Fact]** đã kiểm chứng nguồn chính thức · **[Assumption]** suy luận hợp lý · **[Recommendation]** đề xuất thiết kế.
 
@@ -25,7 +25,7 @@ Ba lớp bảo vệ, mỗi lớp làm một việc:
 - **Device A (Host):** tạo pairing session, sinh ephemeral identity, chạy QUIC **server**, hiển thị QR.
 - **Device B (Client):** quét QR, chạy QUIC **client**, ghim fingerprint từ QR.
 
-**[Recommendation]** A đồng thời là Wi-Fi Direct Group Owner (A gọi `createGroup()` → A có IP `192.168.49.1`). Lý do: QR phải chứa địa chỉ kết nối, và chỉ GO là địa chỉ xác định trước được. Chi tiết: `docs/android-networking.md`.
+A đồng thời là Wi-Fi Direct Group Owner và gọi `createGroup()`. Địa chỉ kết nối phải được xác định lúc chạy, không mặc định `192.168.49.1`; lưu ý địa chỉ GO trên chính máy GO có thể bị ẩn danh. Xem `docs/android-networking.md` và `docs/research/p2p-private-lan.md` §5.1.
 
 ---
 
@@ -195,7 +195,7 @@ rustls::ClientConfig (custom verifier) -> QuicClientConfig::try_from(...) -> qui
 **[Recommendation]** Định dạng URI, parse thủ công được ở cả Kotlin lẫn Rust **không cần dependency mới** (không dùng serde_json):
 
 ```text
-vishare-pair.v1?sid=<b64url 16B>&nonce=<b64url 16B>&addr=<ip>&port=<udp port>&fp=<hex 32B>&exp=<unix seconds>
+vishare-pair.v1?sid=<b64url 16B>&nonce=<b64url 16B>&addr=<ip>&port=<udp port>&fp=<hex 32B>&exp=<unix seconds>[&ssid=<b64url>&pass=<b64url>][&band=2|5|6]
 ```
 
 | Trường | Kiểu | Nguồn | Ý nghĩa |
@@ -207,7 +207,7 @@ vishare-pair.v1?sid=<b64url 16B>&nonce=<b64url 16B>&addr=<ip>&port=<udp port>&fp
 | `exp` | Unix time | A đặt (vd +120s) | Hạn dùng QR |
 
 - **[Fact]** Dung lượng QR tối đa ~2953 byte (version 40) — payload trên < 200 byte, thoải mái.
-- `nonce` ≠ secret dài hạn: chỉ sống trong session, lộ = attacker kết nối được tới A nhưng vẫn fail SAS (§6).
+- `ssid`/`pass` tùy chọn chứa credentials nhóm, `band` tùy chọn cho biết băng; mã mời là dữ liệu nhạy cảm. Lộ nonce/mã mời có thể cho attacker kết nối tới A; SAS hiện không chặn tự động (§6 `security.md`).
 - **[Recommendation]** QR chỉ hiển thị trên màn hình A (không in, không lưu). Hết hạn thì QR cũ vô hiệu vì A đã đổi session.
 
 ---
@@ -393,10 +393,10 @@ stateDiagram-v2
 
 ## 10. Trả lời các câu hỏi hoàn thành
 
-1. **Hai thiết bị xác thực nhau bằng cơ chế nào?** B ghim fingerprint SHA-256(cert A) từ QR (tự động, trong `ServerCertVerifier`); cả hai xác nhận nhau qua SAS từ TLS Exporter (thủ công, hai chiều). A xác thực B bằng người dùng: SAS khớp + user A bấm Khớp.
+1. **Hai thiết bị xác thực nhau bằng cơ chế nào?** B tự động ghim fingerprint SHA-256(cert A) từ QR. SAS từ TLS Exporter được hiển thị để người dùng đối chiếu, nhưng ứng dụng hiện tự xác nhận và không bắt buộc bấm Khớp; do đó không có bước xác thực B bằng người dùng mang tính bắt buộc.
 2. **Certificate và private key tạo/dùng/hủy thế nào?** Sinh bằng `rcgen::KeyPair::generate()` + `CertificateParams::self_signed()` trong RAM, dùng để cấu hình rustls, hủy bằng drop khi session kết thúc/hết hạn — không qua disk, không log, không Keystore (§2.4–2.5).
-3. **QR + SAS có cần kết hợp?** Có — nhưng phân vai: QR cho pin tự động (máy), SAS cho xác nhận peer (người). Riêng SAS cũng đủ chống MITM về lý thuyết; riêng QR không chống được peer trái phép khi QR lộ. Kết hợp = 2 lớp độc lập, chi phí 0 (§4.1).
-4. **Chống MITM và replay?** MITM: fingerprint pin + SAS bind vào TLS session qua exporter (§6.1). Replay: TLS 1.3 tự chống ở record/handshake; lớp ứng dụng: `sid`+`nonce` trong HELLO, QR có hạn, tắt resumption/0-RTT (§6.2).
+3. **QR + SAS có cần kết hợp?** QR cung cấp pin tự động; SAS chỉ bổ sung xác nhận của người khi thực sự được đối chiếu. QR bị lộ có thể cho phép peer trái phép kết nối; tự xác nhận SAS không ngăn được điều đó (§4.1).
+4. **Chống MITM và replay?** Fingerprint pin bảo vệ phía B theo giả định QR đáng tin; SAS bind vào TLS session nhưng không được bắt buộc kiểm tra (§6.1). Replay: TLS 1.3 bảo vệ record/handshake; lớp ứng dụng dùng `sid`+`nonce` trong HELLO và QR có hạn (§6.2).
 5. **Bind QUIC UDP socket vào Wi-Fi Direct?** Xem `docs/android-networking.md`.
 6. **Tích hợp Quinn ít phức tạp nhất?** Xem `docs/architecture.md` + `docs/dependencies.md`.
 7. **Dependency tối thiểu?** Xem `docs/dependencies.md`.

@@ -1,6 +1,6 @@
 # Dependency Audit — ViShare
 
-> Trạng thái: **Phase 0 skeleton** — dependencies desktop đã resolve, workspace test đã pass; build arm64-v8a bằng NDK r29 đã ra `.so`.
+> Trạng thái: bảng nghiên cứu và quyết định dependency ban đầu; core, FFI và Android đã được triển khai. Phiên bản thực tế lấy từ `Cargo.lock`, các `Cargo.toml` và cấu hình Gradle; kết quả build lịch sử xem `todos/`.
 > Ngày kiểm tra: 2026-11-21. Phiên bản lấy trực tiếp từ crates.io API, API lấy từ docs.rs và tài liệu chính thức.
 > Quy ước: **[Fact]** = đã kiểm chứng từ nguồn chính thức · **[Assumption]** = suy luận hợp lý, chưa kiểm chứng thực địa · **[Recommendation]** = đề xuất thiết kế.
 
@@ -64,7 +64,7 @@ Tất cả phiên bản là **max stable trên crates.io tại thời điểm ki
 
 ### blake3 1.8.7
 - **[Fact]** Pure Rust, SIMD NEON trên aarch64 tự động bật (feature `neon`/`no_neon`), không có dependency build C.
-- Dùng cho: hash file khi transfer (FILE_COMPLETE mang digest BLAKE3-256) và resume.
+- Dùng cho: hash file khi transfer (FILE_COMPLETE mang digest BLAKE3-256); resume còn là đề xuất, chưa có engine.
 
 ### serde + postcard
 - **Vai trò:** serialize protocol enum (`HELLO`, `TRANSFER_REQUEST`, …) trên control stream. Một enum + Serde/Postcard là đủ — không thiết kế message format phức tạp.
@@ -107,6 +107,8 @@ Tất cả phiên bản là **max stable trên crates.io tại thời điểm ki
 - Truyền file descriptor **không** phải lý do dùng JNI — FD là số nguyên, UniFFI truyền bình thường.
 - Overhead per-call của JNA chỉ đáng ngại ở data plane — mà data plane **không đi qua FFI** (xem dưới).
 
+**Triển khai hiện tại:** một đối tượng UniFFI `Session` với hàm blocking chạy trên executor và `snapshot()` được Kotlin poll; chưa có `SessionListener`/callback. Các gạch đầu dòng sau là **mẫu kiến trúc đề xuất ban đầu**, không mô tả API hiện có.
+
 **Mẫu kiến trúc [Recommendation]:**
 - **Control plane qua UniFFI:** object `PairingSession`/`TransferSession` (`Arc<T>`), các `async fn` bridge sang global `tokio::runtime::Runtime`, sự kiện (progress, SAS ready, transfer complete) đẩy qua foreign trait `SessionListener`.
 - **Data plane ngoài FFI:** Kotlin mở/điều khiển file đích, bàn giao FD (`detachFd()` → `i32`) cho Rust; Rust stream QUIC → FD trực tiếp, không copy qua FFI. Progress báo qua listener. BLAKE3 verify trong Rust.
@@ -132,7 +134,7 @@ Tất cả phiên bản là **max stable trên crates.io tại thời điểm ki
 | `anyhow` | Lỗi qua `thiserror` + `uniffi::Error` là đủ |
 | `bytes` | Thêm khi (và chỉ khi) transfer cần buffer chunk |
 | Raw `jni` | UniFFI đáp ứng toàn bộ yêu cầu (§5) |
-| `ring`/`aws-lc-rs` khai báo trực tiếp | Đã là transitive qua rustls; không tự gọi crypto primitives |
+| `aws-lc-rs` khai báo trực tiếp | Không dùng provider này; `ring` thực tế là dependency trực tiếp để tính fingerprint SHA-256 |
 | Crate tách rời (`vishare-identity`, `vishare-pairing`, …) | Xem `docs/architecture.md` §module — gộp trừ khi có lý do độc lập |
 
 ---

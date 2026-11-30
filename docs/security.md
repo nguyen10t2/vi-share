@@ -1,8 +1,8 @@
 # Security Review — ViShare
 
-> Trạng thái: **Research** — không có code triển khai.
+> Trạng thái: threat model và mục tiêu bảo mật; core và Android đã triển khai một phần. Các biện pháp đề xuất không mặc nhiên đang được thực thi; khác biệt quan trọng là tự xác nhận SAS và tự nhận file (§6).
 > Ngày: 2026-11-21. Quy ước: **[Fact]** kiểm chứng nguồn chính thức · **[Assumption]** suy luận · **[Recommendation]** đề xuất.
-> Tài liệu này đánh giá **đúng phạm vi thiết kế** — không tuyên bố chống được threat nằm ngoài phạm vi (§7).
+> Tài liệu này đánh giá **đúng phạm vi thiết kế** — không tuyên bố chống được threat nằm ngoài phạm vi (§7). **Rủi ro hiện có:** `TransferRunner` ghi toàn bộ mã mời (có thể chứa nonce và mật khẩu nhóm) và SAS vào log; audit không secret vẫn chưa đạt.
 
 ---
 
@@ -13,7 +13,7 @@
 | **TLS encryption** | Dữ liệu trên đường truyền có bị nghe/sửa không? | TLS 1.3 trong QUIC (Rustls) — mã hóa + toàn vẹn record, forward secrecy |
 | **Peer authentication** | Đầu kia có đúng là thiết bị mình nghĩ không? | (a) Máy: fingerprint SHA-256(cert ephemeral) ghim từ QR · (b) Người: SAS từ TLS Exporter, so sánh hai chiều |
 | **User authorization** | Người dùng có **đồng ý** truyền file không? | Phiên do người dùng mở (bấm Nhận/Gửi) + **QR chỉ hiện trên máy A**; trong phiên đã pin, file được nhận tự động vào `Download/ViShare/` (xem §6 mục 1) |
-| **File integrity** | File nhận có nguyên vẹn như file gửi không? | BLAKE3-256 digest trong FILE_COMPLETE (và FILE_METADATA), verify phía nhận |
+| **File integrity** | File nhận có nguyên vẹn như file gửi không? | BLAKE3-256 digest trong FILE_COMPLETE, verify phía nhận |
 
 **[Fact]** TLS 1.3 cung cấp encryption + integrity kênh; **không** cung cấp user authorization. ViShare **không** triển khai E2EE application-layer — mọi bảo mật dữ liệu nằm ở TLS.
 
@@ -59,7 +59,7 @@
 | Terminate 2 session | Hai session ⇒ 2 `exporter_master_secret` khác nhau ⇒ **SAS hai máy không khớp** (RFC 8446 §7.5: exporter bind vào handshake) | Peer auth (người) |
 | Relay trong suốt | TLS 1.3 — không đọc/sửa được | TLS encryption |
 
-**Kết luận:** attacker phải vượt **cả** pin tự động **và** so sánh SAS bằng người. Thiếu một trong hai → bị phát hiện. **[Fact]** Đây là mô hình trust tiêu chuẩn (giống ZRTP: SAS authenticate DH exchange) — không có gì tự chế.
+**Giới hạn triển khai:** pin được kiểm tự động, nhưng SAS không chặn phiên: chỉ phát hiện khác biệt nếu người dùng tự so sánh và hành động kịp thời. Không thể coi hai lớp đều bắt buộc hay đảm bảo phát hiện MITM.
 
 ### T2 — Certificate substitution
 
@@ -90,7 +90,7 @@ Giống T1 bước 1. Thêm:
 **Kịch bản:** QR bị chụp lại (camera, screen recording, ảnh gửi nhầm) trong hạn 120 giây.
 
 - **[Assumption]** `nonce` trong QR là possession token: attacker dùng QR cũ kết nối được tới A.
-- Phòng vệ cuối: SAS + xác nhận người dùng — attacker không có session TLS thật với B ⇒ SAS của attacker khác SAS B hiển thị ⇒ người A phát hiện khi so.
+- SAS chỉ hỗ trợ phát hiện nếu người dùng thực sự so sánh với đúng thiết bị và kết thúc phiên khi có bất thường; mã bị lộ có thể cho phép attacker kết nối trước. Không có bước xác nhận chặn tự động.
 - Giới hạn honest: nếu attacker có QR **và** giả mạo được cả liên lạc thoại với người dùng A (social engineering) → nằm ngoài phạm vi (§7).
 - **[Recommendation]** Giảm window: QR hạn 120s, chỉ hiển thị màn hình (không lưu, không gửi qua kênh khác), đổi QR mỗi session.
 
@@ -138,11 +138,11 @@ TLS 1.3 mã hóa toàn bộ payload (kể cả metadata file — nằm trên con
 
 | Threat | TLS 1.3 | Fingerprint pin | SAS + user confirm | Timeout/session mgmt | BLAKE3 | Input validation |
 |---|---|---|---|---|---|---|
-| T1 MITM | ✅ (relay) | ✅ (giả cert) | ✅ (2 session) | | | |
+| T1 MITM | ✅ (relay) | ✅ (giả cert) | Có điều kiện: người dùng phải tự so SAS | | | |
 | T2 Cert substitution | | ✅ | ✅ | | | |
 | T3 Replay | ✅ | | | ✅ | | |
 | T4 Unauthorized peer | | | ✅ | ✅ (nonce/HELLO) | | |
-| T5 QR leakage | | | ✅ | ✅ (exp 120s) | | |
+| T5 QR leakage | | | Có điều kiện: người dùng phải tự so SAS | Giới hạn thời gian (exp 120s), không ngăn dùng mã bị lộ trong hạn | | |
 | T6 Timeout/treo | | | | ✅ | | |
 | T7 Session hijacking | ✅ | | | ✅ (sid) | | |
 | T8 Secret leakage | | | | ✅ (vòng đời) | | quy ước log |
@@ -155,7 +155,7 @@ TLS 1.3 mã hóa toàn bộ payload (kể cả metadata file — nằm trên con
 
 1. **SAS không còn chặn luồng (quyết định UX v0.1)** — trước đây hai bên phải bấm Khớp; nay
    `accept()`/`connect()` tự xác nhận và file đến được nhận tự động. Hệ quả: người dùng chỉ
-   phát hiện MITM *sau khi* đã nhận file, qua việc SAS hai máy khác nhau.
+   có thể phát hiện MITM bằng cách tự so SAS, nhưng không đảm bảo người dùng so trước khi file được nhận.
    - Vẫn còn: pin fingerprint SHA-256 từ QR (kẻ không thấy QR không bắt tay được), session
      ephemeral ngắn, file chỉ ghi vào `Download/ViShare/`, không tự mở/chạy file.
    - Đã mất: bước "đồng ý từng file" và "đồng ý ghép nối" do người bấm.

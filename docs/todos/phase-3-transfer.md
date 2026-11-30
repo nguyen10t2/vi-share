@@ -5,7 +5,7 @@
 
 ## 1. Protocol & framing
 
-- [x] `enum Msg` đúng [`../architecture.md`](../architecture.md) §4.2: `TransferRequest/Accept/Reject/Cancel`, `FileMetadata`, `FileComplete`, `ResumeRequest/ResumeAck` (+ các message pairing Phase 2)
+- [x] `enum Msg` theo [`../architecture.md`](../architecture.md) §4.2 (variant resume chưa có engine): `TransferRequest/Accept/Reject/Cancel`, `FileMetadata`, `FileComplete`, `ResumeRequest/ResumeAck` (+ các message pairing Phase 2)
 - [x] Framing: `[u32 LE length][postcard payload]`, max 64 KiB/message
 - [x] Test: roundtrip mọi variant; length > 64 KiB → error; postcard decode rác → error, reader dừng
 
@@ -13,7 +13,7 @@
 
 - [x] Control stream: 1 bidirectional, client mở (ghi byte đầu tiên — [`../architecture.md`](../architecture.md) §3.2)
 - [x] Data stream: 1 uni stream/file, người gửi mở, `[u64 LE file_id]` + raw bytes đúng `size` byte từ `FileMetadata`, đóng stream = hết file
-- [x] `TRANSFER_REQUEST` → người nhận **phải** Accept/Reject (user authorization — không auto-accept)
+- [x] Core hỗ trợ `TRANSFER_REQUEST` → Accept/Reject; UI Android hiện tự Accept, không hỏi người dùng từng file
 - [x] Streaming qua FD: đọc từ FD nguồn → QUIC; QUIC → ghi FD đích (**không** buffer toàn file trong RAM)
 - [x] BLAKE3 incremental: hash trong lúc stream (cả 2 phía), `FILE_COMPLETE{blake3}` → phía nhận verify
 - [x] `TRANSFER_CANCEL`: bên nhận dừng ở chunk kế tiếp, bên gửi dừng stream

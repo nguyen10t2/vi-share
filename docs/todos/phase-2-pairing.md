@@ -1,7 +1,7 @@
 # Phase 2 — Pairing protocol (desktop, 2 endpoint)
 
 > Todo chi tiết. Kế hoạch: [`../implementation-plan.md`](../implementation-plan.md) §2 Phase 2.
-> Đặc tả: [`../pairing-protocol.md`](../pairing-protocol.md) §4–9 (QR payload, SAS, state machine, error handling).
+> Đặc tả: [`../pairing-protocol.md`](../pairing-protocol.md) §4–9 (QR payload, SAS, state machine, error handling). Checklist này mô tả core desktop; FFI/Android hiện tự confirm, không có nút xác nhận SAS của người dùng.
 
 ## 1. QR payload
 
@@ -42,6 +42,6 @@
 
 ## Done when
 
-- [x] Toàn bộ test trên xanh trên desktop (loopback in-process)
+- [ ] Toàn bộ test trên xanh trên desktop (loopback in-process) — các mục test chưa tick phía trên chưa được xác nhận
 - [ ] State machine phủ đủ mọi nhánh lỗi trong [`../pairing-protocol.md`](../pairing-protocol.md) §9
 - [ ] Sẵn sàng cho Phase 4: API Kotlin-facing đã hình dung (event SAS ready, yêu cầu confirm) — ghi vào `vishare-ffi` interface draft

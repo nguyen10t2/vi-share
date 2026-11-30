@@ -1,6 +1,6 @@
 # Kiến trúc tổng thể — ViShare
 
-> Trạng thái: **Phase 0 skeleton** — workspace desktop đã build; chưa có code Android/PoC thiết bị.
+> Trạng thái đối chiếu mã working tree: core, UniFFI và ứng dụng Android đã triển khai; kiểm thử thiết bị và hardening còn thiếu. Các mục `[Recommendation]` bên dưới là thiết kế/mục tiêu, không mặc nhiên đã triển khai. Xem tiến độ và bằng chứng tại `todos/phase-4-android-integration.md`.
 > Ngày: 2026-11-21. Quy ước: **[Fact]** kiểm chứng · **[Assumption]** suy luận · **[Recommendation]** đề xuất.
 > Tài liệu liên quan: `pairing-protocol.md` · `security.md` · `android-networking.md` · `dependencies.md` · `implementation-plan.md`.
 
@@ -40,7 +40,7 @@ flowchart TB
         ID["identity: sinh key P-256 +<br/>cert self-signed (rcgen), fingerprint"]
         PAIR["pairing: state machine, QR payload,<br/>SAS từ exporter, timeout"]
         TRANS["transport: quinn Endpoint,<br/>TLS config + custom verifier,<br/>control/data streams"]
-        XFER["transfer: protocol enum (postcard),<br/>stream file → FD, BLAKE3, resume"]
+        XFER["transfer: protocol enum (postcard),<br/>stream file → FD, BLAKE3"]
         PROTO["protocol: message enum + framing"]
     end
 
@@ -97,9 +97,9 @@ Workspace hiện tại đã được gộp về đúng 2 crate `vishare-core` v�
 [Rust]  sinh identity → QUIC endpoint → QR payload
 [Kotlin] hiển thị QR ──(quang học)──► [Kotlin B] quét
 [Rust B] connect → verify fingerprint → HELLO(sid,nonce) → SAS
-[Người] so SAS, bấm Khớp cả hai → PAIR_CONFIRM → Paired
-[Kotlin A] chọn file → mở FD nguồn → [Rust A] TRANSFER_REQUEST{metadata}
-[Kotlin B] hiện dialog → Accept → mở FD đích → [Rust B] TRANSFER_ACCEPT
+[Rust]  hai phía tự PAIR_CONFIRM → Paired; SAS hiện để người dùng tự đối chiếu
+[Kotlin B] chọn file → mở FD nguồn → [Rust B] TRANSFER_REQUEST{metadata}
+[Kotlin A] tự mở FD đích và Accept → [Rust A] TRANSFER_ACCEPT
 [Rust A] FILE_METADATA + data stream (raw bytes → QUIC uni stream)
 [Rust B] stream → ghi thẳng vào FD đích, hash BLAKE3 trong lúc đọc
 [Rust B] verify digest → FILE_COMPLETE{blake3}
@@ -157,11 +157,11 @@ enum Msg {
     PairConfirm,
 
     // --- Transfer ---
-    TransferRequest { file_id: u64, filename: String, size: u64, blake3: [u8; 32] },
+    TransferRequest { file_id: u64, filename: String, size: u64 },
     TransferAccept  { file_id: u64 },
     TransferReject  { file_id: u64, reason: RejectReason },
     TransferCancel  { file_id: u64 },
-    FileMetadata    { file_id: u64, filename: String, size: u64, blake3: [u8; 32] },
+    FileMetadata    { file_id: u64, filename: String, size: u64 },
     FileComplete    { file_id: u64, blake3: [u8; 32] },
     ResumeRequest   { file_id: u64, offset: u64 },
     ResumeAck       { file_id: u64, offset: u64 },
@@ -173,13 +173,13 @@ enum RejectReason { Declined, Busy, InsufficientSpace, Unsupported }
 | Message | Vai trò | Ghi chú |
 |---|---|---|
 | `HELLO` / `HELLO_ACK` / `PAIR_CONFIRM` | Pairing | `sid`+`nonce` bắt buộc — sai → đóng connection |
-| `TRANSFER_REQUEST` | A (người gửi) xin gửi 1 file | Chứa metadata đầy đủ; B hiện dialog Accept/Reject |
-| `TRANSFER_ACCEPT` / `TRANSFER_REJECT` | B quyết định | **Phải do người dùng bấm** (user authorization) |
+| `TRANSFER_REQUEST` | Người gửi xin gửi 1 file | Chứa tên và kích thước; UI hiện tự Accept, không hiện dialog |
+| `TRANSFER_ACCEPT` / `TRANSFER_REJECT` | B quyết định | Core hỗ trợ quyết định Accept/Reject; UI hiện tự Accept |
 | `TRANSFER_CANCEL` | Hủy giữa chừng | Đóng data stream tương ứng |
-| `FILE_METADATA` | Khai báo trước khi mở data stream | Trùng metadata trong request (đơn giản hóa: có thể bỏ nếu request đã đủ — **[Recommendation]** giữ để file stream tự chứa |
+| `FILE_METADATA` | Khai báo trước data stream | Chứa ID, tên và kích thước; digest chỉ có trong `FILE_COMPLETE` |
 | `FILE_DATA` | **Không phải message** — raw bytes trên data stream (sau 8 byte `file_id`) | Đúng `size` byte rồi đóng stream |
 | `FILE_COMPLETE` | Người gửi báo xong + digest | Người nhận verify BLAKE3 của mình → khớp mới ghi nhận hoàn tất |
-| `RESUME_REQUEST` / `RESUME_ACK` | Tiếp tục từ `offset` | **[Recommendation]** cho MVP: resume theo offset đơn giản (BLAKE3 incremental của phần đã nhận nằm phía nhận tự quản). Nâng cấp sau nếu cần (xem `implementation-plan.md`) |
+| `RESUME_REQUEST` / `RESUME_ACK` | Tiếp tục từ `offset` | Chỉ có variant protocol; engine và UI chưa triển khai resume theo offset |
 
 **[Fact]** `postcard` 1.1.3 + `serde` derive là đủ; kích thước message nhỏ. **[Recommendation]** `filename` = basename UTF-8, không path (chống T9 — `security.md`).
 
@@ -190,7 +190,7 @@ enum RejectReason { Declined, Busy, InsufficientSpace, Unsupported }
 | `max_idle_timeout` | 30s (mặc định Quinn; hiệu lực = min hai phía — **[Fact]**) | Giữa các file, bật `keep_alive_interval` ~10s khi transferring |
 | Connect timeout | 15s | B thử kết nối, fail → UI "không tìm thấy" |
 | Pairing timeouts | QR 120s · SAS 120s | `pairing-protocol.md` §7 |
-| Disconnect | QUIC idle timeout / `Connection::closed()` | Đóng session, dừng transfer, giữ partial file + offset nếu muốn resume |
+| Disconnect | QUIC idle timeout / `Connection::closed()` | Đóng session, dừng transfer; resume chưa triển khai, UI dọn file dở khi hủy |
 
 **[Recommendation]** Kết thúc graceful: gửi `FILE_COMPLETE` cuối, `Connection::close(0, b"bye")`, `Endpoint::wait_idle()` ngắn để flush.
 
@@ -198,7 +198,7 @@ enum RejectReason { Declined, Busy, InsufficientSpace, Unsupported }
 
 ## 5. Tích hợp Quinn — đường ít phức tạp nhất
 
-1. Kotlin tạo `DatagramSocket`, `Network.bindSocket()`, chuyển FD sang Rust.
+1. Luồng `Session` hiện tại: Kotlin tạo socket host bind IP P2P và port, thử `Network.bindSocket()` nếu tìm thấy Network, chuyển FD dup sang Rust và đóng socket Java gốc; client tạo endpoint trong Rust với socket auto-bind. Luồng smoke cũng có client socket Kotlin (`android-networking.md` §4).
 2. Rust: `UdpSocket::from_raw_fd(fd)` (hoặc `socket2`) → `quinn::Endpoint::new(EndpointConfig, Some(server_config) | None, socket, runtime)`.
    **[Fact]** `Endpoint::new` nhận socket + `Arc<dyn Runtime>` — BYO socket là API chính thức, không fork Quinn.
 3. Server: `endpoint.accept()` → `Incoming` → `Connection`. Client: `endpoint.set_default_client_config(...)`, `connect(addr, server_name)`.
