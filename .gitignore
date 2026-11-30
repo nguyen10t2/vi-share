@@ -2,3 +2,8 @@
 
 # Agent skills (không thuộc app)
 skills/
+
+# Nghiên cứu: các bản clone app P2P tham khảo (chỉ đọc)
+research/localsend/
+research/bridge-share-direct/
+research/nearby/
