@@ -135,6 +135,13 @@ class P2pController(
         } else tryStaFrequency()
     }
 
+    /** Wi-Fi phải bật thì mới tạo được nhóm P2P (và vì thế mới có QR). */
+    @SuppressLint("MissingPermission", "Deprecated")
+    fun isWifiEnabled(): Boolean {
+        val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        return wifi?.isWifiEnabled == true
+    }
+
     /** Tần số Wi-Fi STA đang nối (MHz), chỉ nhận dải 5 GHz. */
     @SuppressLint("MissingPermission", "Deprecated")
     private fun staFrequencyMhz(): Int? = try {

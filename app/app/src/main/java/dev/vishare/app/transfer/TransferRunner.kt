@@ -132,8 +132,16 @@ class TransferRunner private constructor(context: Context) {
         if (registered.compareAndSet(true, false)) p2p.unregister()
     }
 
+    /** Wi-Fi tắt thì không có group/địa chỉ để đưa vào QR. */
+    fun isWifiEnabled(): Boolean = p2p.isWifiEnabled()
+
     /** A: tạo nhóm Wi-Fi Direct, host Session — QR mời chứa cả thông tin group. */
     fun host() {
+        if (!p2p.isWifiEnabled()) {
+            log("HOST: Wi-Fi đang tắt — không tạo được QR")
+            onProblem(Problem(ProblemKind.HostUnavailable))
+            return
+        }
         closeSession()
         role = ROLE_HOST
         p2p.requestGroupCredentials { group -> groupCredentials = group }

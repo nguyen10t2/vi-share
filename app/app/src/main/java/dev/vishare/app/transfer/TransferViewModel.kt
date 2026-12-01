@@ -94,6 +94,10 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     // ── TransferActions ─────────────────────────────────────────────────────
 
     override fun showMyQr() {
+        if (!runner.isWifiEnabled()) {
+            reportProblem(Problem(ProblemKind.HostUnavailable))
+            return
+        }
         _state.update { it.copy(phase = Phase.Hosting, invite = null, inviteExpired = false, problem = null) }
         startHosting()
     }
