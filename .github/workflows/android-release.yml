@@ -2,7 +2,7 @@ name: Android release APK
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
