@@ -27,7 +27,7 @@ jobs:
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | head -1)
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null
-          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" "ndk;29.0.14206865"
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"
       - name: Install Rust targets
         run: |
           rustup toolchain install stable --profile minimal
