@@ -14,6 +14,8 @@ enum class ProblemKind {
     QrInvalid,
     HostQrExpired,
     HostUnavailable,
+    WifiDisabled,
+    WifiPermissionMissing,
     PeerUnreachable,
     PeerDisconnected,
     TransferFailed,
@@ -44,8 +46,8 @@ data class TransferItem(
     /** Còn đang chờ/gửi/nhận — dùng khi phiên chết giữa chừng để không hiện tiến độ mãi. */
     val isActive: Boolean
         get() = status == TransferStatus.Queued ||
-            status == TransferStatus.Sending ||
-            status == TransferStatus.Receiving
+                status == TransferStatus.Sending ||
+                status == TransferStatus.Receiving
 }
 
 /** Trạng thái màn hình transfer — ViewModel sinh ra, View chỉ render. */
@@ -68,16 +70,22 @@ data class TransferUiState(
 interface TransferActions {
     /** Hiện mã QR của mình (máy chủ — chờ máy kia quét). */
     fun showMyQr()
+
     /** Đã quét được mã của máy kia — bắt đầu ghép nối. */
     fun onQrScanned(payload: String)
+
     /** Chọn và gửi file sang máy kia. */
     fun sendFile(uri: Uri)
+
     /** Kết thúc phiên, quay về Idle. */
     fun endSession()
+
     /** Đổi SÁNG/TỐI. */
     fun toggleTheme()
+
     /** Đổi VI/EN. */
     fun toggleLanguage()
+
     /** Đóng băng lỗi đang hiện. */
     fun dismissProblem()
 }

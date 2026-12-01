@@ -1,0 +1,475 @@
+% Biên dịch từ thư mục docs: pdflatex report.tex (chạy hai lần để cập nhật mục lục).
+% Yêu cầu TeX Live có vntex, babel-vietnamese và psnfss.
+\documentclass[12pt,a4paper,oneside]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
+\usepackage[vietnamese]{babel}
+\usepackage{mathptmx}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\linespread{1.3}
+\usepackage{amsmath}
+\usepackage{booktabs,longtable,array}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,columns=fullflexible,showstringspaces=false,numbers=left,numberstyle=\tiny,numbersep=8pt}
+\renewcommand{\lstlistingname}{Mã nguồn}
+
+\usepackage[unicode,hidelinks]{hyperref}
+\setlength{\emergencystretch}{3em}
+\pagestyle{headings}
+\renewcommand{\contentsname}{Mục lục}
+\renewcommand{\bibname}{Tài liệu tham khảo}
+\renewcommand{\chaptername}{Chương}
+\renewcommand{\figurename}{Hình}
+\renewcommand{\tablename}{Bảng}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\mib}{\ensuremath{\mathrm{MiB}}}
+\newcommand{\mb}{\ensuremath{\mathrm{MB}}}
+\begin{document}
+
+\pagenumbering{roman}
+\chapter*{Tóm tắt}
+\addcontentsline{toc}{chapter}{Tóm tắt}
+Báo cáo tập trung nghiên cứu và triển khai lõi truyền tệp ViShare bằng Rust, với Tokio điều phối tác vụ bất đồng bộ, Quinn triển khai QUIC, Rustls bảo vệ kênh TLS 1.3 và BLAKE3 kiểm tra tính toàn vẹn. Android/Kotlin và Wi-Fi Direct đóng vai trò nền tảng tích hợp: cung cấp giao diện, quyền, kết nối cục bộ và tệp cho lõi Rust. Nguyên mẫu hỗ trợ chia sẻ trực tiếp giữa hai thiết bị mà không cần tài khoản hay máy chủ trung gian trong luồng Wi-Fi Direct. Hai thiết bị trao đổi lời mời qua mã QR, thiết lập liên kết Wi-Fi Direct, sau đó truyền qua QUIC với TLS 1.3. Vân tay chứng chỉ được ghim từ lời mời; một mã xác nhận ngắn được dẫn xuất từ TLS exporter; BLAKE3 được sử dụng để kiểm tra tính toàn vẹn tệp.
+
+Báo cáo phân biệt thiết kế, mã đã triển khai và số liệu thực nghiệm lịch sử. Tài liệu dự án ghi nhận một phép truyền khoảng 209,7 MB trong 8,2 giây, tương đương khoảng 25,6 MB/s, trên nhóm Wi-Fi Direct 5 GHz giữa OPPO và vivo; đây không phải kết quả đã được lặp lại trong một nghiên cứu đối chứng đa thiết bị. Các giới hạn đáng chú ý gồm việc xác nhận SAS và nhận tệp hiện tự động, độ phụ thuộc vào hệ điều hành và nhà sản xuất thiết bị, cùng phạm vi kiểm thử thực địa còn hạn chế. Các kết quả không được diễn giải như chứng nhận bảo mật hay cam kết hiệu năng.
+
+\noindent\textbf{Từ khóa:} Rust, Tokio, QUIC, Quinn, BLAKE3, TLS 1.3, truyền tệp ngang hàng, Android.
+\tableofcontents
+\listoffigures
+\clearpage
+\pagenumbering{arabic}
+
+\chapter{Mở đầu}
+\section{Bối cảnh và động cơ}
+Trao đổi tệp giữa hai điện thoại thường dựa vào dịch vụ đám mây, mạng Wi-Fi có sẵn hoặc các cơ chế truyền không dây do nhà sản xuất cung cấp. Các phương án này có thể phụ thuộc kết nối Internet, tài khoản, điểm truy cập hoặc hệ sinh thái riêng. Một kịch bản khác là hai người ở gần nhau, cần trao đổi tệp trong phòng không có mạng ngoài. Khi đó, mạng trực tiếp giữa hai thiết bị có thể giảm phụ thuộc hạ tầng, đồng thời hạn chế việc đưa nội dung tệp tới máy chủ trung gian.
+
+Tuy nhiên, một kênh vô tuyến cục bộ không tự tạo ra danh tính đáng tin cậy. Thiết bị khác trong vùng phủ có thể tìm cách tham gia mạng hoặc kết nối tới dịch vụ. Vì vậy, bài toán bao gồm cả thiết lập đường truyền, xác thực đầu bên kia, mã hóa, quản lý tệp và khả năng phục hồi trước hành vi khác nhau của các phiên bản Android.
+
+\section{Mục tiêu}
+\begin{enumerate}[label=\arabic*.]
+  \item Tạo nguyên mẫu truyền tệp trực tiếp giữa hai thiết bị Android bằng Wi-Fi Direct, không yêu cầu Wi-Fi ngoài trong luồng chính.
+  \item Tách chức năng mạng và giao diện đặc thù Android khỏi lõi truyền tệp có thể kiểm thử trên máy phát triển.
+  \item Thiết lập kênh QUIC/TLS, sử dụng lời mời QR để cung cấp tham số phiên và ghim chứng chỉ của máy chủ.
+  \item Truyền tệp theo luồng với mức dùng bộ nhớ hữu hạn và kiểm tra tính toàn vẹn phía nhận.
+  \item Khảo sát khả năng kết nối và thông lượng trên thiết bị thật; công khai giới hạn của các phép đo.
+\end{enumerate}
+\section{Phạm vi và câu hỏi nghiên cứu}
+Phạm vi của báo cáo là ứng dụng hai thiết bị Android, mã nguồn trong repository và các phép thử được ghi nhận trong tài liệu dự án. Không đặt mục tiêu triển khai hệ thống đa người dùng, đồng bộ đám mây, đảm bảo ẩn danh hay chống mọi hình thức từ chối dịch vụ. Các câu hỏi chính gồm: (i) có thể hình thành mạng cục bộ không cần điểm truy cập ngoài hay không; (ii) làm thế nào để chuyển dữ liệu qua ranh giới Android--Rust mà không truyền từng đoạn byte qua FFI; (iii) những cơ chế nào bảo vệ kênh và tệp; và (iv) số liệu hiện có cho phép kết luận gì về tốc độ và độ tin cậy.
+
+\section{Phương pháp và nguyên tắc trình bày}
+Báo cáo tổng hợp theo ba nguồn: phân tích tĩnh mã nguồn, tài liệu thiết kế và nhật ký kiểm thử được lưu trong dự án, cùng tài liệu chuẩn và API chính thức. Một đặc tính chỉ được mô tả là \emph{đã triển khai} khi có căn cứ từ mã; kết quả đo lịch sử được ghi rõ điều kiện và không được xem là phép thử mới. Những phương án chưa có mã hoặc chưa thử trên thiết bị được đánh dấu là đề xuất. Số liệu không đầy đủ phương pháp đo không được dùng để suy luận quan hệ nhân quả.
+
+\chapter{Cơ sở lý thuyết và công nghệ}
+\section{Mạng ngang hàng và Wi-Fi Direct}
+Trong mô hình ngang hàng, hai thiết bị có thể trao đổi trực tiếp mà không cần một máy chủ ứng dụng trung tâm. Wi-Fi Direct cho phép thiết bị tạo nhóm kết nối; một thiết bị đóng vai trò \emph{group owner} (GO), thiết bị còn lại tham gia nhóm. GO có đặc điểm vận hành tương tự điểm truy cập đối với nhóm nhưng không đồng nghĩa cung cấp Internet. Android cung cấp \code{WifiP2pManager} để khám phá, tạo nhóm, kết nối và nhận thông tin trạng thái \cite{androidp2p}.
+
+Tần số hoạt động chịu ảnh hưởng của khả năng phần cứng, miền quy định, firmware, trạng thái các giao diện Wi-Fi đồng thời và quyết định của hệ điều hành. Băng 5 GHz có thể cho thông lượng cao trong điều kiện thích hợp nhưng không bảo đảm nhanh hơn 2,4 GHz ở mọi khoảng cách hoặc môi trường nhiễu. Băng tần không đủ để suy ra chuẩn Wi-Fi 5 hay Wi-Fi 6: cần thêm thông tin PHY và cấu hình liên kết.
+
+\section{QUIC và TLS 1.3}
+QUIC là giao thức vận chuyển dựa trên UDP, hỗ trợ các luồng độc lập, kiểm soát luồng, kiểm soát tắc nghẽn và cơ chế khôi phục mất gói; TLS 1.3 được tích hợp để bảo vệ quá trình bắt tay và dữ liệu \cite{rfc9000,rfc9001}. Các luồng QUIC cho phép phân tách thông điệp điều khiển khỏi byte tệp. Độc lập giữa các luồng không có nghĩa tổng thông lượng vượt quá giới hạn của đường vô tuyến hoặc các thành phần dùng chung.
+
+TLS cung cấp tính bí mật và toàn vẹn cho kênh, nhưng việc biết một chứng chỉ có thực sự thuộc thiết bị mong muốn hay không vẫn phụ thuộc cơ chế thiết lập tin cậy. ViShare dùng vân tay chứng chỉ được trao đổi trong QR thay cho hạ tầng CA truyền thống trong phiên ghép nối cục bộ.
+
+\section{Hàm băm và mã xác nhận ngắn}
+Hàm băm mật mã ánh xạ dữ liệu kích thước tùy ý thành digest kích thước cố định. BLAKE3 được dùng để tính digest 256 bit trong khi đọc/ghi tệp \cite{blake3}. Bên nhận so digest của dữ liệu đã nhận với digest bên gửi công bố qua kênh điều khiển. Điều này hỗ trợ phát hiện khác biệt nội dung giữa hai đầu nhưng không phải chữ ký số độc lập và không chứng minh dữ liệu đã được lưu bền vững vào phần cứng.
+
+Mã xác nhận ngắn, hay SAS, là giá trị dễ so sánh bằng mắt, dẫn xuất từ vật liệu khóa chung của phiên. Khi được người dùng thực sự đối chiếu qua kênh đáng tin cậy, SAS có thể góp phần nhận biết hai phiên TLS khác nhau. Riêng việc hiển thị SAS không tương đương bắt buộc người dùng xác nhận trước khi cho phép truyền dữ liệu.
+
+\section{Ranh giới ngôn ngữ và file descriptor}
+Android cung cấp quyền truy cập tệp qua URI, \code{ContentResolver} và file descriptor (FD). Một FD là tham chiếu tới tài nguyên tệp/socket do hệ điều hành quản lý, không chứa toàn bộ nội dung tệp. UniFFI sinh binding để Kotlin gọi thư viện Rust; trong dự án, dữ liệu điều khiển và FD đi qua ranh giới này, còn byte tệp được Rust đọc hoặc ghi trực tiếp qua FD. Việc tránh chuyển từng khối payload qua JNA không đồng nghĩa mọi tầng đều zero-copy: buffer ứng dụng, thư viện mã hóa, socket và kernel vẫn có thể sao chép dữ liệu.
+
+\chapter{Phân tích yêu cầu và kiến trúc hệ thống}
+\section{Phân rã thành phần}
+\begin{longtable}{p{0.20\textwidth}p{0.35\textwidth}p{0.35\textwidth}}
+\toprule
+Tầng & Thành phần & Trách nhiệm chính \\
+\midrule\endhead
+Giao diện & Kotlin, Jetpack Compose, ViewModel & Trạng thái phiên, QR, chọn tệp, tiến độ và tương tác người dùng. \\
+Nền tảng & \code{P2pController}, Android framework & Quyền, tạo/join nhóm, theo dõi interface và địa chỉ. \\
+Lưu trữ & \code{TargetFd}, MediaStore & Mở FD đích, đánh dấu mục đang ghi và hoàn tất hoặc loại bỏ khi lỗi. \\
+Biên FFI & \code{vishare-ffi}, UniFFI/JNA & Cung cấp API phiên, chuyển dữ liệu điều khiển và bàn giao FD. \\
+Lõi & \code{vishare-core} & Identity, pairing, protocol, transport, transfer và kiểm tra dữ liệu. \\
+Truyền tải & Quinn, Rustls, Tokio & QUIC, TLS 1.3 và điều phối tác vụ bất đồng bộ. \\
+\bottomrule
+\end{longtable}
+Workspace có hai crate chính: \code{vishare-core} là thư viện lõi và \code{vishare-ffi} tạo thư viện động cho Android. Thiết kế này tách ranh giới build artifact mà không bắt buộc mỗi module logic phải trở thành một crate riêng.
+
+\section{Sơ đồ kiến trúc tổng thể}
+Hình~\ref{fig:architecture} thể hiện ranh giới giữa phần lõi và lớp nền tảng. Mũi tên biểu diễn hướng sử dụng dịch vụ hoặc chuyển dữ liệu điều khiển; đây không phải sơ đồ mô tả bản sao byte trong bộ nhớ.
+\begin{figure}[htbp]
+\centering
+\fbox{\parbox{0.82\textwidth}{\centering Android/Kotlin: giao diện, quyền, Wi-Fi Direct, mở tệp}}
+\par\vspace{0.15cm}\rule{0.5pt}{0.4cm}\par\vspace{0.15cm}
+\fbox{\parbox{0.82\textwidth}{\centering UniFFI/JNA: lệnh, trạng thái, metadata và file descriptor}}
+\par\vspace{0.15cm}\rule{0.5pt}{0.4cm}\par\vspace{0.15cm}
+\fbox{\parbox{0.82\textwidth}{\centering\textbf{Rust core}: pairing, protocol, transfer, BLAKE3}}
+\par\vspace{0.15cm}\rule{0.5pt}{0.4cm}\par\vspace{0.15cm}
+\fbox{\parbox{0.82\textwidth}{\centering Tokio runtime \quad | \quad Quinn/QUIC \quad | \quad Rustls/TLS}}
+\par\vspace{0.15cm}\rule{0.5pt}{0.4cm}\par\vspace{0.15cm}
+\fbox{\parbox{0.82\textwidth}{\centering UDP socket, kernel và liên kết Wi-Fi Direct}}
+\caption{Kiến trúc phân tầng: lõi Rust và các thành phần nền tảng}
+\label{fig:architecture}
+\end{figure}
+
+\section{Vai trò và luồng tổng quát}
+Máy A là host phiên và thường là GO; máy B quét QR, tham gia nhóm và đóng vai trò client khi bắt tay QUIC. Vai trò host/client khi ghép nối không đồng nhất vĩnh viễn với vai trò gửi/nhận tệp: sau ghép nối, hai phía đều có thể chọn tệp để gửi.
+\begin{enumerate}
+\item A tạo nhóm, lấy thông tin phiên và hiển thị lời mời.
+\item B quét, kiểm tra định dạng và thời hạn; nếu có credentials thì yêu cầu tham gia nhóm.
+\item B kết nối QUIC, kiểm tra vân tay chứng chỉ A; hai phía trao đổi thông điệp ghép nối.
+\item Bên gửi yêu cầu truyền tệp; bên nhận chuẩn bị đích và chấp nhận theo luồng hiện tại.
+\item Byte tệp đi trên data stream; bên nhận kiểm kích thước và digest, sau đó hoàn tất hoặc báo lỗi.
+\end{enumerate}
+
+\chapter{Lõi Rust: tổ chức, sở hữu và thực thi bất đồng bộ}
+\section{Lý do lựa chọn và phạm vi trách nhiệm}
+Lõi xử lý tập trung các quyết định liên quan đến phiên, giao thức, kiểm tra dữ liệu và vòng đời tài nguyên vào Rust. Trong mô hình này, Android chịu trách nhiệm lấy quyền, tạo kết nối vật lý và mở tệp, nhưng không cần triển khai lại giao thức truyền hay thuật toán kiểm tra toàn vẹn. Cách phân công giúp có thể kiểm thử nhiều đường xử lý trên máy host, đồng thời giảm việc sao chép cùng một quy tắc giữa các tầng.
+
+Rust cung cấp hệ thống kiểu, ownership và cơ chế hủy tài nguyên khi giá trị ra khỏi phạm vi. Những tính chất đó hữu ích khi xử lý socket, tệp và trạng thái phiên có nhiều nhánh lỗi. Tuy nhiên, chúng không tự chứng minh ứng dụng đúng: giao FD qua FFI, tương tranh giữa các tác vụ và tính đúng của giao thức vẫn cần contract và test. Đặc biệt, các thao tác tạo đối tượng từ FD thô dựa vào cam kết FD hợp lệ và chỉ có một chủ sở hữu chịu trách nhiệm đóng.
+
+\section{Phân chia crate và module}
+Workspace tách \code{vishare-core} khỏi \code{vishare-ffi}. Core tổ chức theo các module identity, pairing, transport, protocol và transfer; FFI công bố API gọi được từ Kotlin và giữ các đối tượng điều phối phiên. Sự phân chia này dựa trên ranh giới sử dụng và artifact: core có thể được kiểm thử như thư viện Rust, còn FFI là cầu nối sinh binding và xuất thư viện động.
+
+\begin{longtable}{p{0.18\textwidth}p{0.36\textwidth}p{0.36\textwidth}}
+\toprule
+Module & Đầu vào và xử lý & Đầu ra/trách nhiệm \\
+\midrule\endhead
+Identity & Sinh khóa, chứng chỉ tự ký, tính SHA-256 trên DER & Identity phiên và fingerprint. \\
+Pairing & Phân tích lời mời, kết nối, HELLO, exporter và xác nhận & Trạng thái paired và các nửa control stream. \\
+Transport & Cấu hình Quinn, Rustls, UDP endpoint & Kênh QUIC được cấu hình cho vai trò client/server. \\
+Protocol & Kiểu message, serialize Postcard và length prefix & Frame có giới hạn kích thước, hoặc lỗi parse. \\
+Transfer & Điều phối request, data stream, FD, hash, progress & Kết quả truyền hoặc lỗi cụ thể. \\
+FFI & Chuyển kiểu, giữ phiên, gọi runtime và cung cấp snapshot & API điều khiển cho ứng dụng nền tảng. \\
+\bottomrule
+\end{longtable}
+
+\section{Ownership, \code{Result} và biên an toàn}
+Mỗi bước có thể thất bại: đọc metadata, giải mã message, chờ phản hồi, nhận stream hoặc ghi vào tệp. Thay vì coi các lỗi đó là cùng một kết quả, core mô hình hóa chúng bằng các kiểu lỗi truyền lên tầng gọi. Phân biệt lỗi I/O, timeout, từ chối, hủy, sai kích thước và sai digest giúp UI hoặc bộ kiểm thử đưa ra phản hồi phù hợp. Đồng thời một số lỗi nền tảng được chuyển thành chuỗi khi đi qua lớp khác; việc này thuận tiện hiển thị nhưng làm mất một phần cấu trúc kiểu lỗi.
+
+Khi FD đi từ Android qua FFI, phía cung cấp phải tuân theo quy tắc bàn giao; phía Rust chỉ có thể đóng tự động sau khi FD thực sự đã được bọc bởi đối tượng sở hữu. Nếu kiểm tra trạng thái phiên thất bại trước bước bọc, không nên mặc định FD đã được đóng. Đây là ví dụ ranh giới giữa an toàn của ngôn ngữ và hợp đồng bên ngoài mà hệ thống phải kiểm thử.
+
+\section{Tokio runtime và các tác vụ}
+Tokio cung cấp runtime, task, timer, mutex bất đồng bộ và channel cho các thao tác có thể phải chờ. Trong FFI hiện tại, mỗi \code{Session} tạo một runtime; các hàm đồng bộ như \code{accept}, \code{connect} và \code{request_transfer} gọi \code{block_on}. Như vậy luồng Kotlin gọi API đó phải chờ kết quả, mặc dù bên trong runtime có các tác vụ async. Đưa lời gọi dài sang dispatcher phù hợp là trách nhiệm tích hợp; không thể nói mọi API FFI đều không chặn chỉ vì core dùng Tokio.
+
+Một lệnh \code{await} là điểm tác vụ có thể nhường quyền thực thi trong lúc chờ tài nguyên hoặc dữ liệu. Điều này cho phép một runtime điều phối nhiều công việc nhưng không biến mọi phép toán thành không tốn thời gian CPU. Chẳng hạn cập nhật BLAKE3 vẫn xử lý byte; file I/O thông thường của \code{tokio::fs} cũng không nên mặc định là zero-copy hoặc I/O kernel bất đồng bộ thuần túy.
+
+\section{Chuyển từ pairing sang transfer}
+Sau khi ghép nối, session lấy kết nối QUIC và các nửa của control stream để tạo bộ điều phối \code{Control}, \code{Sender} và \code{Receiver}. Receiver ở ranh giới FFI được thiết lập với quyết định cần hỏi; tầng ứng dụng hiện tự chấp nhận khi quan sát request. Các cấu trúc cùng sử dụng một connection và chia sẻ đường điều khiển, vì vậy ownership của connection, trạng thái đóng và các task nền cần được xem là một invariant của phiên.
+
+Đóng endpoint và giải phóng trạng thái không mặc nhiên chứng minh tất cả tác vụ con đã kết thúc đồng bộ. Các thứ tự như đóng phiên trong lúc pairing, truyền tệp, hay hủy sau khi callback được xếp hàng cần có test ở ranh giới FFI. Đây là yêu cầu kiểm thử đối với hệ thống bất đồng bộ, không phải khẳng định lỗi đã xảy ra trên thiết bị.
+
+\chapter{QUIC và Quinn: thiết kế truyền tải}
+\section{Khái quát và quá trình hình thành QUIC}
+QUIC là một giao thức vận chuyển có kết nối, chạy trên UDP và cung cấp cho ứng dụng nhiều stream byte cùng với cơ chế bảo mật tích hợp. QUIC \emph{không phải} là tên viết tắt cần mở rộng thành một cụm từ; RFC 9000 xác định đây là tên giao thức \cite{rfc9000}. UDP chỉ là lớp mang datagram: độ tin cậy, thứ tự byte theo stream, phát hiện mất gói và phản hồi tắc nghẽn được QUIC xử lý ở các endpoint, thay vì được UDP cung cấp sẵn.
+
+QUIC bắt đầu từ thiết kế thử nghiệm tại Google; tài liệu thiết kế ban đầu của Jim Roskind được công bố năm 2013 \cite{quichistory}. Các kinh nghiệm triển khai ban đầu đóng góp vào quá trình tiêu chuẩn hóa tại IETF. QUIC phiên bản 1 được công bố năm 2021 qua RFC 9000 về vận chuyển, RFC 9001 về tích hợp TLS và RFC 9002 về phát hiện mất gói/kiểm soát tắc nghẽn \cite{rfc9000,rfc9001,rfc9002}. Phiên bản IETF không nên được coi là giống hệt các biến thể Google QUIC lịch sử. HTTP/3 được chuẩn hóa riêng trong RFC 9114 năm 2022 \cite{rfc9114}.
+
+\section{QUIC là nền tảng vận chuyển của HTTP/3}
+HTTP/3 ánh xạ ngữ nghĩa HTTP lên các QUIC stream. Trong HTTP/2 trên TCP, nhiều request có thể được ghép vào cùng kết nối nhưng TCP trình bày một chuỗi byte có thứ tự: khi thiếu một đoạn TCP, dữ liệu phía sau có thể bị giữ lại trước khi tầng HTTP/2 phân phối. QUIC duy trì thứ tự theo từng stream, nhờ đó dữ liệu có sẵn của stream khác có thể tiếp tục được giao cho ứng dụng nếu không phụ thuộc đoạn bị mất. Nếu một QUIC packet chứa dữ liệu từ nhiều stream, mất packet đó vẫn ảnh hưởng các stream liên quan; các stream cũng dùng chung congestion control và đường mạng. Vì vậy multiplexing không bảo đảm không bao giờ bị chậm hoặc luôn nhanh hơn TCP.
+
+\textbf{ViShare không triển khai HTTP/3.} Ứng dụng dùng trực tiếp QUIC thông qua Quinn và định nghĩa protocol riêng với ALPN \code{vishare/1}, control message Postcard cùng byte tệp. HTTP/3 là một ví dụ quan trọng cho thấy QUIC có thể phục vụ giao thức tầng ứng dụng, không phải mô tả giao thức đang được ViShare trao đổi.
+
+\section{Các lớp: connection, stream, frame và packet}
+Một \emph{connection} là bối cảnh trạng thái giữa hai endpoint; trong đó stream là chuỗi byte một chiều hoặc hai chiều. QUIC mang dữ liệu stream bằng STREAM frame, có stream ID và thông tin offset cần thiết để sắp xếp lại byte. Một packet QUIC có thể chứa nhiều frame, và một UDP datagram có thể mang một hoặc nhiều QUIC packet. Ranh giới của lệnh \code{write} ứng dụng không được bảo đảm trùng với ranh giới frame, packet, datagram hay lần \code{read} ở peer \cite{rfc9000}.
+
+QUIC có cơ chế ACK, phát hiện mất và gửi lại \emph{thông tin} cần thiết trong frame/packet mới, không yêu cầu gửi lại nguyên xi packet bị mất. ACK ở tầng vận chuyển cho biết packet đã được xử lý theo quy tắc QUIC, không chứng minh ứng dụng receiver đã xác minh hash hay lưu file thành công. Khi truyền qua Wi-Fi, mất gói, congestion control và khả năng ghi tệp đều có thể ảnh hưởng thông lượng.
+
+\section{Từ UDP socket đến endpoint QUIC}
+QUIC dùng UDP làm nền nhưng bản thân UDP chỉ cung cấp datagram, không cung cấp stream tin cậy như API tệp. Quinn thực hiện cơ chế QUIC: bắt tay, đánh số gói, phát hiện mất gói, truyền lại phần dữ liệu cần thiết, kiểm soát tắc nghẽn và phân phối dữ liệu cho stream. Trong ViShare, socket có thể được tạo và cấu hình từ lớp nền tảng rồi bàn giao cho Rust; lõi xây endpoint và thực hiện kết nối. Điều này cho phép tầng Android quản lý các chi tiết mạng riêng của thiết bị mà không đưa thuật toán truyền tệp vào Kotlin.
+
+Kết nối chỉ nên được coi là sẵn sàng cho giao thức ứng dụng sau khi các bước TLS và ghép nối tương ứng thành công. Sự kiện nhóm Wi-Fi hình thành, thành công ở mức UDP, thành công TLS và trạng thái \emph{paired} là các mốc khác nhau; gộp chúng vào một chỉ báo duy nhất gây khó phân tích lỗi.
+
+\section{Sơ đồ thông điệp trên một kết nối}
+Hình~\ref{fig:sequence} trình bày thứ tự logic đơn giản hóa. Control và data là các QUIC stream khác nhau; sơ đồ không khẳng định mạng cung cấp thứ tự toàn cục giữa hai stream. Mũi tên cuối từ receiver về UI là kết quả cục bộ, không phải ACK receiver gửi lại sender.
+\begin{figure}[htbp]
+\centering\small
+\begin{tabular}{rcl}
+\toprule
+\textbf{Sender} & \textbf{Hướng} & \textbf{Receiver} \\
+\midrule
+Tạo yêu cầu & \texttt{->} & Kiểm tra request \\
+Chờ quyết định & \texttt{<-} & Accept hoặc Reject \\
+Metadata & \texttt{->} & Đối chiếu request \\
+Mở uni stream, gửi ID & \texttt{->} & Nhận stream theo ID \\
+Đọc, hash, ghi QUIC & \texttt{->} & Đọc, hash, ghi đích \\
+Gửi FileComplete & \texttt{->} & Kiểm tra size và digest \\
+Trả kết quả cục bộ & & Commit/discard tại receiver \\
+\bottomrule
+\end{tabular}
+\caption{Trao đổi điều khiển và dữ liệu của một tệp, đã giản lược các nhánh lỗi}
+\label{fig:sequence}
+\end{figure}
+
+\section{Bảo vệ TLS và fingerprint}
+Luồng pairing chính dùng ALPN \code{vishare/1}, chứng chỉ tự ký theo phiên và fingerprint SHA-256 của DER certificate trong lời mời. Client so fingerprint thực tế với giá trị từ QR. Bộ verifier này không xác minh hostname, chuỗi CA hay thời hạn chứng chỉ như mô hình PKI web; chữ ký handshake vẫn được thư viện TLS xử lý. Pinning vì thế trả lời câu hỏi chứng chỉ có khớp giá trị đã nhận qua QR hay không, chứ không tự xác thực nguồn QR.
+
+Client pairing tắt resumption và early data trong cấu hình được khảo sát. Ngoài đường pairing có pin, repository còn các đường PoC với verifier không an toàn; chúng phải được phân biệt khỏi luồng chính trong mọi kết luận bảo mật. Máy chủ không yêu cầu client certificate, do đó \code{sid}/\code{nonce} và cơ chế phiên không tạo ra một danh tính client lâu dài.
+
+\section{Bố trí stream và khung thông điệp}
+Client mở một stream hai chiều cho control; mỗi frame gồm độ dài bốn byte little-endian và payload Postcard, với giới hạn 64 KiB cho payload. Điều này cho phép parser xác định ranh giới thông điệp mà không phải đoán từ nội dung. File dùng stream một chiều riêng với tám byte \code{file_id} đầu tiên, sau đó là byte thô. Một connection mang cả control lẫn data, nhưng các stream vẫn dùng chung băng thông đường mạng và tài nguyên connection.
+
+Việc tách luồng tránh việc ứng dụng phải trộn payload tệp vào cùng một chuỗi message điều khiển; tuy nhiên thứ tự ghi trên control stream không tạo thứ tự toàn cục tuyệt đối với byte trên data stream. Receiver phải ghép request, metadata và stream bằng \code{file_id}, đồng thời kiểm tra kích thước và trạng thái. Thứ tự hoặc nội dung không hợp lệ cần dẫn đến lỗi thay vì coi tệp đã hoàn tất.
+
+\section{Sơ đồ luồng dữ liệu và ghép stream trong ViShare}
+Hình~\ref{fig:quic-dataflow} minh họa đường đi của một tệp: sender và receiver là vai trò của lần truyền, không nhất thiết trùng với client và server khi bắt tay. Sơ đồ phân biệt hai kênh logic trên cùng connection; không hàm ý hai kênh có đường vô tuyến hoặc băng thông vật lý riêng.
+\begin{figure}[htbp]
+\centering\small
+\fbox{\parbox{0.84\textwidth}{\centering \textbf{Máy gửi}: FD nguồn \texttt{->} đọc buffer \texttt{->} BLAKE3 update}}
+\par\vspace{0.12cm}\texttt{|}\par\vspace{0.12cm}
+\fbox{\parbox{0.84\textwidth}{\centering \textbf{Một QUIC connection qua Quinn + TLS 1.3}\\[0.3em]
+\begin{tabular}{p{0.29\textwidth}p{0.43\textwidth}}
+Control stream hai chiều & Request / Accept / Metadata / Complete \\
+Data stream một chiều & ID tệp 8 byte + byte tệp, kết thúc stream \\
+\end{tabular}}}
+\par\vspace{0.12cm}\texttt{|}\par\vspace{0.12cm}
+\fbox{\parbox{0.84\textwidth}{\centering UDP/IP \texttt{->} liên kết P2P \texttt{->} UDP/IP}}
+\par\vspace{0.12cm}\texttt{|}\par\vspace{0.12cm}
+\fbox{\parbox{0.84\textwidth}{\centering \textbf{Máy nhận}: đọc stream \texttt{->} BLAKE3 + ghi FD \texttt{->} so size/digest \texttt{->} commit hoặc lỗi}}
+\caption{Luồng dữ liệu của một tệp và hai loại stream trong ViShare}
+\label{fig:quic-dataflow}
+\end{figure}
+
+Trình tự gồm: (1) request và accept trên control; (2) metadata trên control; (3) sender mở uni stream, gửi ID rồi byte tệp; (4) sender kết thúc data stream và gửi digest qua control; (5) receiver chờ đủ dữ liệu và message cần thiết để xác minh. Các số thứ tự mô tả phụ thuộc logic của ứng dụng, không yêu cầu mạng giao control và data theo một thứ tự tổng thể. Hình~\ref{fig:sequence} thể hiện riêng các thông điệp theo chiều hai bên.
+
+Về khả năng mở rộng, QUIC cho phép nhiều stream trong một connection, nhưng UI ViShare hiện xếp hàng các lượt gửi theo đường ứng dụng. Không nên hiểu sơ đồ như bằng chứng bản hiện tại tách một tệp thành nhiều stream song song hoặc đã chứng minh xử lý đồng thời hai chiều an toàn.
+
+\section{Phân biệt bộ đệm, flow control và congestion control}
+\begin{longtable}{p{0.25\textwidth}p{0.65\textwidth}}
+\toprule
+Khái niệm & Vai trò và phạm vi trong ViShare \\
+\midrule\endhead
+Buffer ứng dụng & \code{DATA_CHUNK} là 256 KiB; là vùng đọc/ghi của vòng xử lý tệp, không phải MTU hay kích thước gói UDP. \\
+Tokio channel & Hàng đợi message/handle có giới hạn; quản lý phối hợp giữa các task, không đại diện lượng byte QUIC đang bay. \\
+QUIC flow control & Điều tiết lượng dữ liệu receiver cho phép peer gửi theo stream/connection; mã ứng dụng đang sử dụng cấu hình mặc định tương ứng của Quinn. \\
+Congestion control & Điều tiết dữ liệu đưa vào mạng theo điều kiện tắc nghẽn và phản hồi; các stream trên cùng connection dùng chung đường truyền. \\
+\bottomrule
+\end{longtable}
+Thay đổi buffer ứng dụng không đồng nghĩa thay đổi cửa sổ flow control hay congestion window. Ghi \code{write_all().await} cũng có thể phải chờ khi đường truyền hoặc khả năng tiếp nhận bị giới hạn. Cấu hình transport trong mã đặt keep-alive 10 giây và để các thông số khác được khảo sát theo mặc định; không suy đoán giá trị window hoặc thuật toán từ kích thước buffer.
+
+\section{Backpressure và định tuyến tác vụ}
+Ghi control stream được tuần tự hóa bằng mutex bất đồng bộ. Một task đọc message nền phân phối theo \code{file_id}: message thuộc transfer đã đăng ký được đưa vào hàng đợi tương ứng; message chưa có đăng ký được đưa vào hàng đợi chung; cancel được chuyển thành tín hiệu hủy. Receiver có task nhận request và task chấp nhận stream một chiều. Các channel có dung lượng hữu hạn, nên nếu consumer không đọc kịp, thao tác gửi vào channel có thể phải chờ. Đây là backpressure tại tầng ứng dụng, khác với flow control của QUIC.
+
+Trong mã được khảo sát, hàng đợi incoming control có sức chứa 32 message, pending theo tệp 8 message và request/kết quả receiver 16 phần tử; đây là số phần tử, không phải số byte payload. Những con số là chi tiết triển khai, không phải kết quả chứng minh cấu hình tối ưu. \code{file_id} được dùng làm khóa định tuyến; khả năng va chạm khi hai phía chủ động gửi đồng thời cần được kiểm thử, không khẳng định là lỗi đã tái hiện chỉ từ phân tích tĩnh.
+
+\chapter{BLAKE3 và tính toàn vẹn dữ liệu}
+\section{Tính toàn vẹn nằm ở tầng nào}
+TLS bảo vệ dữ liệu đang đi trong kênh khỏi sửa đổi không được phát hiện ở mức giao thức. BLAKE3 bổ sung một digest gắn với nội dung file mà sender đọc và receiver xử lý; hai cơ chế không thay thế mục đích của nhau. Digest được gửi cùng phiên nên không phải chữ ký số xác nhận tác giả độc lập. Không thể lấy việc hash trùng làm bằng chứng người gửi là người mà người dùng dự định chọn.
+
+\section{Thuật toán một lượt tại sender}
+Giả sử dữ liệu nguồn được đọc thành các lát $B_1,B_2,\ldots,B_n$. Sender cập nhật trạng thái hash theo đúng thứ tự các lát thực sự đọc và đồng thời ghi chúng ra stream; kết quả cuối là digest BLAKE3 của toàn bộ các lát được nối theo thứ tự. Điều này không yêu cầu giữ toàn bộ tệp trong RAM và tránh một lượt đọc riêng trước khi gửi. Kích thước slice mỗi vòng phụ thuộc số byte API đọc trả về và không nhất thiết bằng 256 KiB.
+
+Kích thước khai báo được lấy từ metadata trước khi đọc. Nếu nguồn do provider cung cấp kích thước không phản ánh lượng byte thực đọc hoặc tệp thay đổi giữa lúc truyền, receiver có thể phát hiện sai kích thước. Tính ổn định của nguồn trong suốt phiên vì vậy là một giả định cần kiểm chứng, đặc biệt với URI không phải tệp tĩnh thông thường.
+
+\section{Mã minh họa đường gửi Rust}
+Đoạn mã sau trích lược từ \code{crates/vishare-core/transfer/mod.rs}: bỏ các nhánh hủy, chuyển đổi lỗi và thông báo tiến độ để tập trung vào thứ tự đọc, băm và gửi. Đây là mã minh họa, không phải hàm hoàn chỉnh có thể thay thế trực tiếp mã sản phẩm.
+\begin{lstlisting}[caption={Vòng lặp sender: đọc một lượt, cập nhật BLAKE3 và ghi QUIC},label={lst:sender}]
+let mut hasher = blake3::Hasher::new();
+let mut buffer = vec![0u8; DATA_CHUNK];
+loop {
+    let read = file.read(&mut buffer).await?;
+    if read == 0 {
+        break;
+    }
+    hasher.update(&buffer[..read]);
+    send.write_all(&buffer[..read]).await?;
+}
+send.finish()?;
+let digest = *hasher.finalize().as_bytes();
+// Gui digest qua control stream sau khi ket thuc data.
+\end{lstlisting}
+Dòng \code{hasher.update} và \code{write_all} cùng dùng slice chứa số byte thực tế vừa đọc; điều này không chứng minh Quinn hay kernel không sao chép slice. Mã thực tế có kiểm tra cancel và chuyển lỗi sang kiểu lỗi của dự án.
+
+\section{Tính lại digest tại receiver}
+Receiver tính digest độc lập trên byte nhận, đếm tổng độ dài và so với digest trong message hoàn tất. Kiểm tra kích thước chặn cả trường hợp vượt ngưỡng công bố lẫn thiếu byte ở EOF; chỉ khớp digest mà bỏ qua contract kích thước là chưa đủ để xác nhận toàn bộ quy trình. Khi có lỗi, tầng ứng dụng cần không công bố mục như tệp thành công và phải xử lý đích dở dang theo khả năng nền tảng.
+
+Digest receiver tính trên luồng byte được nhận và bàn giao cho thao tác ghi; nó không đồng nghĩa receiver đã đọc lại từng byte từ đĩa để xác minh. \code{flush} trong đường này không phải cam kết \code{fsync} hay bảo đảm sống sót khi mất nguồn. Sender cũng không chờ một ACK xác minh và commit từ receiver trong đường mã được khảo sát. Vì vậy cần phân biệt ba mốc: sender ghi xong stream, receiver so hash thành công, và hệ điều hành đã công bố tệp hoàn tất.
+
+\section{Mã minh họa đường nhận và xác minh}
+Đoạn sau được giản lược từ \code{crates/vishare-core/transfer/receiver.rs}. Việc nhận digest qua control stream và chờ timeout trong mã thật được biểu diễn bằng biến \code{peer_digest} để làm rõ phép so sánh.
+\begin{lstlisting}[caption={Receiver kiểm tra kích thước và digest},label={lst:receiver}]
+let mut written = 0u64;
+while let Some(read) = stream.read(&mut buffer).await? {
+    if read == 0 { break; }
+    written += read as u64;
+    if written > expected_size {
+        return Err(size_error());
+    }
+    hasher.update(&buffer[..read]);
+    file.write_all(&buffer[..read]).await?;
+}
+if written != expected_size { return Err(size_error()); }
+file.flush().await?;
+let actual = *hasher.finalize().as_bytes();
+if actual != peer_digest { return Err(digest_error()); }
+\end{lstlisting}
+Các hàm \code{size_error()} và \code{digest_error()} chỉ là ký hiệu minh họa. Mã triển khai dùng các biến thể lỗi cụ thể và lấy digest từ message \code{FileComplete}; do đó đoạn trên không tự mô tả đầy đủ các nhánh timeout hoặc hủy.
+
+\section{Hiệu năng, zero-copy và phương pháp đánh giá}
+Một buffer tái sử dụng cho mỗi lượt truyền giúp tránh cấp phát một đối tượng mới cho từng đoạn ở chính vòng xử lý ứng dụng. Tuy nhiên, từ việc truyền một slice vào Quinn không thể kết luận thư viện, TLS, UDP và kernel không tạo thêm bản sao. Mã hóa cũng phải xử lý nội dung trước khi gửi; các cơ chế kernel như \code{sendfile} không thể được giả định thay thế trực tiếp đường QUIC/TLS mà vẫn giữ cùng giao thức và bảo mật.
+
+Khi đánh giá chi phí BLAKE3, cần so sánh trong điều kiện cùng dữ liệu và cùng đường truyền, đo CPU và thời gian ở cả sender lẫn receiver. Không được bỏ bước kiểm tra toàn vẹn chỉ để cải thiện một số tốc độ hiển thị; nếu muốn so sánh chi phí từng tầng, cần thiết kế phép thử riêng và không diễn giải bản thử nghiệm không kiểm tra hash như sản phẩm tương đương về an toàn.
+
+\chapter{Kết nối Android và ghép nối an toàn}
+\section{Wi-Fi Direct và bàn giao socket}
+Android/Kotlin cung cấp quyền, nhóm mạng và socket cho lõi Rust. Trên API 29 trở lên, host yêu cầu nhóm 5 GHz; nếu thất bại, ứng dụng thử AUTO rồi cấu hình mặc định. Client dùng SSID, passphrase và băng tùy chọn từ QR để tham gia nhóm. Callback thành công của yêu cầu không đồng nghĩa interface và địa chỉ đã sẵn sàng.
+
+Địa chỉ GO phải được xác định lúc chạy, không giả định IP cố định. Client nhận ứng viên từ framework; tại host, \code{groupOwnerAddress} có thể bị ẩn danh, trong khi mã hiện tại chỉ fallback sang IPv4 của interface nếu giá trị là null. Host tạo UDP socket và bàn giao FD cho Rust; định tuyến và sự hiện diện của \code{Network} P2P phụ thuộc Android/OEM \cite{androidp2pmanager}. Khả năng duy trì kết nối khi tắt màn hình cần tiếp tục kiểm thử trên thiết bị thật.
+
+\section{Lời mời và xác thực phiên}
+Host sinh identity tạm và fingerprint SHA-256 của chứng chỉ. QR \code{vishare-pair.v1} chứa địa chỉ, cổng, fingerprint, hạn 120 giây, \code{sid}/\code{nonce} ngẫu nhiên cùng credentials nhóm nếu có. QR là thông tin nhạy cảm; Base64url chỉ là biểu diễn, không mã hóa. Client ghim fingerprint từ QR, sau đó gửi \code{Hello} chứa \code{sid}/\code{nonce}; host đối chiếu và phản hồi. Cơ chế pin phụ thuộc tính xác thực của QR.
+
+Hai phía dẫn xuất SAS tám chữ số từ TLS exporter và context phiên. \textbf{Giới hạn hiện tại:} FFI tự xác nhận SAS và UI tự nhận tệp; người dùng không bắt buộc đối chiếu trước khi phiên hoạt động. Vì vậy không thể xem SAS là bước chặn bắt buộc khi QR bị lộ. Các receiver thử nghiệm vẫn được export và cần được hạn chế trước phát hành. TLS bảo vệ kênh; BLAKE3 kiểm tra nội dung nhận, nhưng không bảo vệ thiết bị bị chiếm quyền hoặc tệp sau khi lưu.
+
+\chapter{Môi trường, thực nghiệm và định hướng}
+\section{Cấu hình và chuỗi build}
+Workspace Rust dùng edition 2024 và khai báo phiên bản tối thiểu 1.88. Gradle build \code{vishare-ffi} bằng \code{cargo ndk} cho hai ABI ARM ở profile release, sau đó sinh Kotlin bindings bằng UniFFI. Do task sinh binding được gắn vào \code{preBuild}, build Android debug cũng sử dụng thư viện Rust build ở chế độ release. Cargo không khai báo profile release riêng trong workspace; cấu hình mặc định release vẫn áp dụng tối ưu compiler. Điều này không chứng minh cấu hình hiện tại là tối ưu nhất cho mọi thiết bị.
+
+CI được thiết kế build APK release khi push lên \code{main}, ký bằng keystore cung cấp qua GitHub Secrets, xác minh chữ ký và tải lên artifact. Đó là quy trình build, không phải bằng chứng đã phát hành sản phẩm hoàn thiện. Release phải dùng khóa ổn định giữa các lần phát hành để Android cho phép cập nhật ứng dụng đã cài.
+
+\section{Các mức kiểm thử}
+\begin{itemize}
+\item \textbf{Kiểm thử đơn vị và tích hợp Rust:} state pairing, framing, fingerprint, truyền tệp, hash, FD và các trường hợp lỗi trên môi trường host.
+\item \textbf{Kiểm thử Android:} unit test JVM, Android lint, build APK và instrumented test khi có thiết bị phù hợp.
+\item \textbf{PoC trên thiết bị thật:} visibility/routing P2P, bàn giao socket/FD, parity SAS, truyền tệp và khả năng duy trì khi tắt màn hình.
+\item \textbf{Kiểm thử bảo mật và độ bền:} giả chứng chỉ, peer trái phép, ngắt mạng, tệp lớn, hủy và lặp trên nhiều OEM. Một số mục vẫn là kế hoạch hoặc chưa hoàn tất.
+\end{itemize}
+Test host và smoke test không thay thế phép thử Android đầu cuối. Đặc biệt ví dụ QUIC smoke có verifier không an toàn, không đại diện đường pairing chính dùng pin fingerprint.
+
+\section{Phương pháp thực nghiệm và đơn vị}
+Thông lượng trung bình được tính theo công thức
+\begin{equation}
+T = \frac{S}{\Delta t},
+\end{equation}
+trong đó $S$ là số byte được xác nhận theo phạm vi phép đo và $\Delta t$ là thời gian tương ứng. $1\,\mb=10^6$ byte; $1\,\mib=2^{20}$ byte. Thời gian phải ghi rõ bao gồm hay không bao gồm tạo nhóm, bắt tay, chuẩn bị tệp, truyền payload và xác minh/commit. Để so sánh công bằng, cần giữ cùng chiều truyền, tệp, thiết bị, khoảng cách, trạng thái màn hình, kết nối STA/mobile và cách đo; ghi đầy đủ các trường hợp thất bại.
+
+Các kết quả dưới đây là \textbf{ghi nhận lịch sử trong tài liệu dự án}, không phải chuỗi benchmark chuẩn hóa được thực hiện lại cho báo cáo. Số lần lặp, sai số và cấu hình vô tuyến chưa đầy đủ cho mọi phép đo.
+
+\section{Bảng kết quả thực nghiệm được ghi nhận}
+Bảng~\ref{tab:experiment} gom các quan sát lịch sử theo đúng phạm vi dữ liệu hiện có. Các hàng không được thu thập bằng cùng một kịch bản chuẩn hóa và không có đủ số lần lặp để tính khoảng tin cậy.
+\begin{longtable}{p{0.20\textwidth}p{0.26\textwidth}p{0.20\textwidth}p{0.24\textwidth}}
+\caption{Tổng hợp thực nghiệm lịch sử; không suy rộng thành cam kết hiệu năng}\label{tab:experiment}\\
+\toprule
+Kịch bản & Điều kiện ghi nhận & Kết quả & Kiểm tra/giới hạn \\
+\midrule\endfirsthead
+\toprule
+Kịch bản & Điều kiện ghi nhận & Kết quả & Kiểm tra/giới hạn \\
+\midrule\endhead
+Wi-Fi Direct 2,4 GHz & Tệp 200 MB; màn hình tắt & Khoảng 3,6--5 MB/s & Chưa có phân phối hoặc số lần lặp. \\
+Wi-Fi Direct 5 GHz & OPPO GO, vivo; 5765 MHz; 209,7 MB trong 8,2 s & Khoảng 25,6 MB/s & BLAKE3 khớp theo tài liệu; điều kiện so sánh chưa được kiểm soát đầy đủ. \\
+FD và QUIC & OPPO--Xiaomi qua P2P & Handshake khoảng 60 ms; 5/5 phiên & PoC giới hạn, không kết luận về mọi thiết bị. \\
+SAS parity & OPPO--Xiaomi & 5/5 phiên khớp & Không phải thử MITM đầu cuối. \\
+Truyền màn hình tắt & Tệp 200 MB; tắt màn hình 55 s & Tệp nhận hoàn tất & MD5 khớp; chưa đạt bài thử 500 MB, 60 s, lặp ba lần. \\
+\bottomrule
+\end{longtable}
+
+\section{Biểu đồ minh họa số liệu thông lượng lịch sử}
+Hình~\ref{fig:throughput} biểu diễn khoảng 3,6--5 MB/s và giá trị 25,6 MB/s được tài liệu nội bộ ghi nhận. Hai hàng không phải các phép đo đối chứng cùng điều kiện; biểu đồ chỉ giúp đọc độ lớn, \textbf{không chứng minh quan hệ nhân quả} hoặc cho biết sai số.
+\begin{figure}[htbp]
+\centering
+\begin{tabular}{r l l}
+\toprule
+Điều kiện & Thanh tỷ lệ tương đối & Kết quả \\
+\midrule
+2,4 GHz & \colorbox{black!40}{\rule{2.0cm}{0.4cm}} & 3,6--5 MB/s \\
+5 GHz & \colorbox{black!70}{\rule{10.24cm}{0.4cm}} & 25,6 MB/s \\
+\bottomrule
+\end{tabular}
+\caption{Minh họa thông lượng lịch sử; độ dài thanh 2,4 GHz dùng đầu trên 5 MB/s}
+\label{fig:throughput}
+\end{figure}
+Thanh 5 GHz có tỷ lệ 0,4 cm trên mỗi MB/s; thanh 2,4 GHz biểu diễn cận trên của khoảng, không phải trung bình. Không dùng thanh để suy ra giá trị chính xác hơn dữ liệu gốc.
+
+Các kết quả trong bảng và hình được lấy từ tài liệu nội bộ \cite{lanresearch,p4}; chưa đủ để kết luận nguyên nhân chênh lệch thông lượng hoặc khả năng duy trì nền trên mọi thiết bị.
+
+\section{So sánh với ứng dụng chia sẻ tệp}
+Bảng~\ref{tab:apps} đối chiếu quy trình và công nghệ được tài liệu hoặc mã nguồn công khai mô tả; các sản phẩm có thể thay đổi theo phiên bản và nền tảng.
+\begin{longtable}{p{0.14\textwidth}p{0.25\textwidth}p{0.26\textwidth}p{0.24\textwidth}}
+\caption{Đối chiếu ViShare và các ứng dụng chia sẻ tệp}\label{tab:apps}\\
+\toprule
+Ứng dụng & Nền tảng và tạo kết nối & Lõi truyền và bảo mật & Tốc độ tham khảo \\
+\midrule\endfirsthead
+\toprule
+Ứng dụng & Nền tảng và tạo kết nối & Lõi truyền và bảo mật & Tốc độ tham khảo \\
+\midrule\endhead
+ViShare & Android; quét QR, tạo nhóm Wi-Fi Direct. & Rust, Tokio, Quinn/QUIC; TLS 1.3, ghim chứng chỉ và kiểm tra BLAKE3. & 25,6 MB/s: đo nội bộ, 209,7 MB trong 8,2 s trên OPPO--vivo, 5 GHz \cite{lanresearch}. \\
+LocalSend & Đa nền tảng; cùng mạng IP cục bộ, khám phá bằng UDP multicast. & Flutter; REST qua HTTP hoặc HTTPS khi bật mã hóa \cite{localsend,localsendprotocol}. & 8--10 MB/s: một người dùng báo cáo truyền 4 GB giữa hai máy Galaxy qua 5 GHz, tắt mã hóa \cite{localsendbench}. \\
+Bridge Share Direct & Android; dùng NFC/BLE trao đổi thông tin, bản Direct sử dụng Wi-Fi Direct. & Mã nguồn Android; đường truyền được khảo sát dùng HTTP pull; không suy ra HTTPS từ mã hóa Wi-Fi \cite{bridgepublic,bridgeclient}. & Chưa tìm thấy số đo công khai đủ điều kiện. \\
+Quick Share & Android, Chromebook và Windows tương thích; chọn thiết bị và chấp nhận hoặc dùng QR. & Kết nối có thể dùng Bluetooth/BLE và Wi-Fi tùy luồng; Google mô tả mã hóa đầu cuối. Một số luồng tới thiết bị Apple cần Internet \cite{quickshare,nearbyconnections}. & Chưa tìm thấy số MB/s có phương pháp trong nguồn đã kiểm tra. \\
+SHAREit & Android, iOS, Windows và macOS; quảng bá chia sẻ không cần Internet. Quy trình tùy phiên bản. & Giao thức truyền và cơ chế mã hóa cho từng luồng chưa được xác minh \cite{shareit}. & ``42M/s'': tuyên bố quảng cáo; đơn vị và điều kiện không rõ \cite{shareitapp}. \\
+\bottomrule
+\end{longtable}
+
+Các con số trên \textbf{không phải benchmark đối chứng}: khác thiết bị, tệp, cấu hình mã hóa và cách đo; ``42M/s'' không đủ rõ để quy đổi thành MB/s. Vì vậy không thể xếp hạng tốc độ hay kết luận QUIC nhanh hơn từ bảng này. QUIC cung cấp TLS tích hợp và nhiều stream độc lập, có thể hữu ích khi truyền đồng thời hoặc khi mất gói, nhưng thông lượng còn phụ thuộc mạng, điều khiển tắc nghẽn, CPU và lưu trữ. ViShare dùng QUIC trực tiếp, không phải HTTP/3. Muốn xác định tác dụng về tốc độ cần đo các ứng dụng trên cùng hai máy và cùng điều kiện, lặp nhiều lần; muốn tách riêng tác động của QUIC cần thêm baseline TCP với cấu hình ứng dụng và bảo mật tương đương.
+
+\section{Giới hạn và mối đe dọa đối với tính hợp lệ}
+\begin{enumerate}
+\item \textbf{Mẫu:} số thiết bị và số lần chạy còn ít; không có phân phối, khoảng tin cậy hoặc ma trận điều kiện đầy đủ.
+\item \textbf{Nhiễu:} kênh P2P, Wi-Fi ngoài, dữ liệu di động, nhiệt, CPU và tốc độ lưu trữ có thể thay đổi giữa các lượt.
+\item \textbf{Chỉ số:} tốc độ UI theo mẫu tiến độ không nhất thiết bằng byte tệp chia tổng thời gian; lưu lượng interface bao gồm overhead.
+\item \textbf{Phiên bản:} ghi nhận lịch sử không tự chứng minh artifact đang cài được build từ cùng mã nguồn, toolchain hoặc cấu hình.
+\item \textbf{Tính toàn vẹn:} hash khớp cho một tệp chứng minh nội dung trong lượt đó khớp theo phép kiểm, không chứng minh mọi trường hợp hủy, thiếu dung lượng hay crash an toàn.
+\end{enumerate}
+
+\section{Định hướng tối ưu có kiểm soát}
+Bridge Share Direct và Nearby là các nguồn tham khảo về truyền theo chunk và kết nối, nhưng không chứng minh chuyển ViShare sang buffer hoặc transport của chúng sẽ nhanh hơn \cite{bridge,nearby}.
+
+Ưu tiên đầu tiên là xây dựng baseline có thể lặp: cùng tệp và chiều truyền, ghi thời gian toàn tệp, kiểm hash, model/OS, tần số P2P, trạng thái Wi-Fi ngoài và số lần thất bại. Cần khảo sát ảnh hưởng của việc STA và P2P hoạt động trên các kênh khác nhau bằng phép thử có đối chứng; không quy sự sụt giảm tốc độ cho MCC chỉ vì thấy hai tần số khác nhau.
+
+Sau khi xác định nút thắt, có thể so sánh các cỡ buffer 64 KiB, 256 KiB và 1 MiB, đo CPU, nhiệt và I/O, rồi thử các profile compiler như Thin LTO nếu cần. Chỉ thay một biến mỗi lần và giữ lại thay đổi có lợi ích đo được. QUIC/TLS có framing và mã hóa nên thuật ngữ zero-copy phải được xác định theo từng đoạn đường dữ liệu; FD qua FFI chỉ loại bỏ việc sao chép payload qua chính biên Kotlin--Rust.
+
+\section{Hoàn thiện an toàn và độ tin cậy}
+Các ưu tiên tiếp theo gồm: quyết định có yêu cầu người dùng xác nhận SAS/nhận tệp trước khi cho phép truyền hay không; hạn chế receiver thử nghiệm khỏi bản phát hành; rà soát log nhạy cảm; kiểm thử filename trùng, hủy, hết dung lượng và ownership FD; kiểm tra vòng đời foreground service. Cần xác định contract đóng phiên, retry và tiêu thụ sự kiện FFI trước khi refactor sâu. Với Android 8--9 cần đặc biệt đánh giá nguy cơ ghi đè và quyền lưu trữ.
+
+LocalOnlyHotspot và Wi-Fi Aware có thể được khảo sát như phương án kết nối bổ sung, không mặc định là nhanh hơn. Với hotspot, reservation không phải hợp đồng trả IP host; gateway hoặc DHCP server phía client cũng không mặc nhiên là IP dịch vụ. Cần cơ chế khám phá endpoint và xác thực phù hợp, xử lý quyền, vòng đời và hành vi khác nhau của OEM \cite{androidhotspot}.
+
+\chapter{Kết luận}
+ViShare chứng minh tính khả thi của việc kết hợp Android Wi-Fi Direct, mã QR, Rust, QUIC/TLS và truyền tệp theo luồng trong một nguyên mẫu không cần máy chủ trung gian ở luồng chính. Thiết kế FD cho phép giữ byte tệp ngoài ranh giới điều khiển FFI; ghim fingerprint, TLS và BLAKE3 đóng các vai trò bảo mật khác nhau. Các số liệu lịch sử cho thấy một số cặp máy đã truyền tệp thành công và có trường hợp đạt khoảng 25,6 MB/s trong băng 5 GHz.
+
+Đồng thời, mức độ tin cậy khoa học của kết quả hiệu năng còn giới hạn do thiếu lặp lại và kiểm soát biến. Việc tự xác nhận SAS, tự nhận tệp và các receiver thử nghiệm là giới hạn thực tế, không được che khuất bởi mô tả thiết kế. Công việc tiếp theo cần ưu tiên bảo mật và ownership, thử nghiệm đối chứng trên thiết bị thật, rồi tối ưu dựa trên số đo thay vì mặc định rằng một cờ compiler hay zero-copy sẽ giải quyết mọi nút thắt.
+
+\appendix
+\chapter{Danh mục mã nguồn và tài liệu nội bộ}
+\begin{itemize}
+\item \code{app/app/src/main/java/dev/vishare/app/p2p/P2pController.kt}: nhóm Wi-Fi Direct và trạng thái mạng.
+\item \code{app/app/src/main/java/dev/vishare/app/transfer/TransferRunner.kt}: điều phối phiên Android và FFI.
+\item \code{app/app/src/main/java/dev/vishare/app/transfer/TransferViewModel.kt}: UI state, hàng đợi và tiến độ.
+\item \code{app/app/src/main/java/dev/vishare/app/transfer/TargetFd.kt}: tạo đích tệp và commit/discard.
+\item \code{crates/vishare-core/pairing/}: QR, SAS và trạng thái ghép nối.
+\item \code{crates/vishare-core/protocol/}: thông điệp điều khiển và framing.
+\item \code{crates/vishare-core/transfer/}: sender, receiver và tiến độ truyền.
+\item \code{crates/vishare-ffi/session.rs}: API phiên qua UniFFI.
+\item \code{docs/research/p2p-private-lan.md}, \code{docs/todos/}: bối cảnh nghiên cứu và ghi nhận thực địa.
+\end{itemize}
+
+\begin{thebibliography}{99}
+\bibitem{rfc9000} J. Iyengar và M. Thomson, ``QUIC: A UDP-Based Multiplexed and Secure Transport,'' RFC 9000, IETF, 2021. \url{https://www.rfc-editor.org/rfc/rfc9000}
+\bibitem{rfc9001} M. Thomson và S. Turner, ``Using TLS to Secure QUIC,'' RFC 9001, IETF, 2021. \url{https://www.rfc-editor.org/rfc/rfc9001}
+\bibitem{rfc9002} J. Iyengar và I. Swett, ``QUIC Loss Detection and Congestion Control,'' RFC 9002, IETF, 2021. \url{https://www.rfc-editor.org/rfc/rfc9002}
+\bibitem{rfc9114} M. Bishop, ``HTTP/3,'' RFC 9114, IETF, 2022. \url{https://www.rfc-editor.org/rfc/rfc9114}
+\bibitem{quichistory} J. Roskind, ``QUIC: Multiplexed Stream Transport Over UDP,'' 2013, tài liệu thiết kế ban đầu được dẫn trong RFC 9000. \url{https://www.rfc-editor.org/rfc/rfc9000#name-informative-references}
+\bibitem{androidp2p} Android Developers, ``Create P2P connections with Wi-Fi Direct.'' \url{https://developer.android.com/develop/connectivity/wifi/wifi-direct}
+\bibitem{androidp2pmanager} Android Developers, ``WifiP2pManager API reference.'' \url{https://developer.android.com/reference/android/net/wifi/p2p/WifiP2pManager}
+\bibitem{androidhotspot} Android Developers, ``WifiManager API reference: startLocalOnlyHotspot.'' \url{https://developer.android.com/reference/android/net/wifi/WifiManager}
+\bibitem{blake3} BLAKE3 Team, ``BLAKE3.'' \url{https://github.com/BLAKE3-team/BLAKE3}
+\bibitem{bridge} Bridge Share Direct, mã nguồn và tài liệu tham khảo, thư mục \code{research/bridge-share-direct/} trong môi trường nghiên cứu.
+\bibitem{nearby} Google Nearby, mã nguồn tham khảo, thư mục \code{research/nearby/}; \url{https://github.com/google/nearby}.
+\bibitem{localsend} LocalSend, README, phiên bản mã nguồn được khảo sát. \url{https://github.com/localsend/localsend/blob/44f48f18a5503c43873570ff489d27ff1983e198/README.md}
+\bibitem{localsendprotocol} LocalSend, ``Protocol v2.2.'' \url{https://github.com/localsend/protocol/blob/62bd3406ec80d62f2ed46269cdc06c4dcc391083/README.md}
+\bibitem{localsendbench} LocalSend, báo cáo tốc độ của người dùng, issue 384. \url{https://github.com/localsend/localsend/issues/384}
+\bibitem{bridgepublic} Bridge Share Direct, README, phiên bản mã nguồn được khảo sát. \url{https://github.com/IvanChanPing/bridge-share-direct/blob/4f0770c6163e687262542106a73af398309108f1/README.md}
+\bibitem{bridgeclient} Bridge Share Direct, mã nguồn DownloadClient. \url{https://github.com/IvanChanPing/bridge-share-direct/blob/4f0770c6163e687262542106a73af398309108f1/src/main/java/com/bridge/share/channel/DownloadClient.java}
+\bibitem{quickshare} Google, ``Share files with Quick Share.'' \url{https://support.google.com/android/answer/9286773?hl=en}
+\bibitem{nearbyconnections} Google, ``Nearby Connections overview.'' \url{https://developers.google.com/nearby/connections/overview}
+\bibitem{shareit} SHAREit, trang sản phẩm. \url{https://www.ushareit.com/}
+\bibitem{shareitapp} SHAREit, mô tả ứng dụng trên App Store. \url{https://apps.apple.com/us/app/shareit-connect-transfer/id725215120}
+\bibitem{lanresearch} ViShare, ``Nghiên cứu: LAN riêng tốc độ cao giữa 2 điện thoại,'' \code{docs/research/p2p-private-lan.md}.
+\bibitem{p1} ViShare, ``PoC P1 -- P2P Network visibility \& Egress path,'' \code{docs/todos/p1-network-binding.md}.
+\bibitem{p2} ViShare, ``PoC P2 -- FD handover + Build pipeline,'' \code{docs/todos/p2-fd-pipeline.md}.
+\bibitem{p3} ViShare, ``PoC P3 -- SAS parity,'' \code{docs/todos/p3-sas-parity.md}.
+\bibitem{p4} ViShare, ``PoC P4 -- Screen-off / Idle survival,'' \code{docs/todos/p4-survival.md}.
+\bibitem{phase4} ViShare, ``Phase 4 -- Android integration,'' \code{docs/todos/phase-4-android-integration.md}.
+\end{thebibliography}
+\end{document}

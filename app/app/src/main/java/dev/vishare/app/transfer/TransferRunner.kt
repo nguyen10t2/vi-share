@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Engine truyền file giữa 2 máy: mã mời (QR payload) → QUIC → SAS ngầm → Paired → transfer FD.
@@ -57,17 +58,26 @@ class TransferRunner private constructor(context: Context) {
     private val executor = Executors.newCachedThreadPool()
     private val started = AtomicBoolean(false)
     private val registered = AtomicBoolean(false)
+    private val hostGeneration = AtomicLong(0)
     private val p2p = P2pController(context.applicationContext, ::log).also {
         it.onGroupFormed = {
-            if (started.compareAndSet(false, true)) {
+            val generation = hostGeneration.get()
+            if (role == ROLE_HOST && started.compareAndSet(false, true)) {
                 val ready = CountDownLatch(1)
-                it.requestGroupCredentials { group ->
-                    groupCredentials = group
-                    ready.countDown()
-                }
-                executor.execute {
-                    runCatching { ready.await(CREDENTIALS_WAIT_SEC, TimeUnit.SECONDS) }
-                    hostSession()
+                try {
+                    it.requestGroupCredentials { group ->
+                        if (role == ROLE_HOST && hostGeneration.get() == generation) groupCredentials = group
+                        ready.countDown()
+                    }
+                    executor.execute {
+                        runCatching { ready.await(CREDENTIALS_WAIT_SEC, TimeUnit.SECONDS) }
+                        if (role == ROLE_HOST && hostGeneration.get() == generation) hostSession()
+                    }
+                } catch (error: SecurityException) {
+                    log("HOST: ${error.javaClass.simpleName}:${error.message}")
+                    if (role == ROLE_HOST && hostGeneration.get() == generation) {
+                        onProblem(Problem(ProblemKind.HostUnavailable))
+                    }
                 }
             }
         }
@@ -114,16 +124,22 @@ class TransferRunner private constructor(context: Context) {
 
     /** Dọn group P2P cũ (createGroup trả failed=2 nếu group vẫn còn). */
     fun reset() {
+        hostGeneration.incrementAndGet()
         session?.closeSession()
         session = null
         role = null
         started.set(false)
         forcedAddress = null
         clientPayload = null
-        p2p.removeGroup()
+        try {
+            p2p.removeGroup()
+        } catch (error: SecurityException) {
+            log("reset: ${error.javaClass.simpleName}:${error.message}")
+        }
     }
 
     fun stop() {
+        hostGeneration.incrementAndGet()
         session?.closeSession()
         session = null
         role = null
@@ -137,17 +153,26 @@ class TransferRunner private constructor(context: Context) {
 
     /** A: tạo nhóm Wi-Fi Direct, host Session — QR mời chứa cả thông tin group. */
     fun host() {
-        if (!p2p.isWifiEnabled()) {
-            log("HOST: Wi-Fi đang tắt — không tạo được QR")
-            onProblem(Problem(ProblemKind.HostUnavailable))
-            return
-        }
         closeSession()
         role = ROLE_HOST
-        p2p.requestGroupCredentials { group -> groupCredentials = group }
-        // Dọn nhóm cũ (nếu còn) để createGroup không fail "already exists" → không sinh QR.
-        p2p.removeGroup()
-        p2p.createGroup()
+        val generation = hostGeneration.get()
+        val isActive = { role == ROLE_HOST && hostGeneration.get() == generation }
+        try {
+            if (!p2p.isWifiEnabled()) {
+                log("HOST: Wi-Fi đang tắt — không tạo được QR")
+                onProblem(Problem(ProblemKind.HostUnavailable))
+                return
+            }
+            p2p.requestGroupCredentials { group -> if (isActive()) groupCredentials = group }
+            // Dọn nhóm cũ (nếu còn) để createGroup không fail "already exists" → không sinh QR.
+            p2p.removeGroup()
+            p2p.createGroup(onFailure = {
+                if (isActive()) onProblem(Problem(ProblemKind.HostUnavailable))
+            }, isActive = isActive)
+        } catch (error: SecurityException) {
+            log("HOST: ${error.javaClass.simpleName}:${error.message}")
+            if (isActive()) onProblem(Problem(ProblemKind.HostUnavailable))
+        }
     }
 
     /** A qua Wi-Fi LAN hiện hữu — fallback khi OEM chặn P2P (đã gặp trên Xiaomi V2217). */
@@ -303,6 +328,7 @@ class TransferRunner private constructor(context: Context) {
     // ── Luồng nội bộ ────────────────────────────────────────────────────────
 
     private fun closeSession() {
+        hostGeneration.incrementAndGet()
         session?.closeSession()
         session = null
         started.set(false)

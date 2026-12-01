@@ -140,10 +140,18 @@ fun TransferScreen(
                     }
                     Spacer(Modifier.height(24.dp))
                     when (state.phase) {
-                        Phase.Idle -> Hero(strings, onScan = scan, onShowQr = { sheetOpen.value = false; actions.showMyQr() })
+                        Phase.Idle -> Hero(
+                            strings,
+                            onScan = scan,
+                            onShowQr = { sheetOpen.value = false; actions.showMyQr() })
+
                         Phase.Hosting -> HostingCard(state, strings, actions)
                         Phase.Connecting -> ConnectingCard(state, strings, actions)
-                        Phase.Connected -> ConnectedCard(state, strings, actions, onSend = { filePicker.launch(arrayOf("*/*")) })
+                        Phase.Connected -> ConnectedCard(
+                            state,
+                            strings,
+                            actions,
+                            onSend = { filePicker.launch(arrayOf("*/*")) })
                     }
                     Spacer(Modifier.height(24.dp))
                     FeedSection(state, strings)
@@ -189,6 +197,8 @@ private fun ProblemCard(problem: Problem, strings: Strings, onDismiss: () -> Uni
         ProblemKind.QrInvalid -> strings.problemQrInvalid
         ProblemKind.HostQrExpired -> strings.problemHostQrExpired
         ProblemKind.HostUnavailable -> strings.problemHostUnavailable
+        ProblemKind.WifiDisabled -> strings.problemWifiDisabled
+        ProblemKind.WifiPermissionMissing -> strings.problemWifiPermissionMissing
         ProblemKind.PeerUnreachable -> strings.problemPeerUnreachable
         ProblemKind.PeerDisconnected -> strings.problemPeerDisconnected
         ProblemKind.TransferFailed -> strings.problemTransferFailed
@@ -368,9 +378,23 @@ private fun ConnectedCard(state: TransferUiState, strings: Strings, actions: Tra
 @Composable
 private fun SasChip(sas: String, strings: Strings) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(strings.sasTitle, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(sas, fontFamily = FontFamily.Monospace, fontSize = 32.sp, letterSpacing = 4.sp, fontWeight = FontWeight.Medium)
-        Text(strings.sasHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            strings.sasTitle,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            sas,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 32.sp,
+            letterSpacing = 4.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            strings.sasHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -447,7 +471,7 @@ private fun TransferRow(item: TransferItem, strings: Strings) {
                 )
                 Text(
                     "${formatSize(item.sent)} / ${formatSize(item.size)}" +
-                        if (item.speedBytesPerSec > 0) " · ${formatSpeed(item.speedBytesPerSec)}" else "",
+                            if (item.speedBytesPerSec > 0) " · ${formatSpeed(item.speedBytesPerSec)}" else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -559,7 +583,10 @@ private fun LangSeg(label: String, selected: Boolean, shape: androidx.compose.ui
 
 @Composable
 private fun PairingSheet(strings: Strings, onScan: () -> Unit, onShowQr: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text(strings.sheetTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         SheetRow(Icons.Outlined.QrCodeScanner, strings.btnScan, strings.sheetScanDesc, onScan)
         SheetRow(Icons.AutoMirrored.Outlined.Send, strings.btnShowQr, strings.sheetShowQrDesc, onShowQr)
@@ -570,11 +597,20 @@ private fun PairingSheet(strings: Strings, onScan: () -> Unit, onShowQr: () -> U
 private fun SheetRow(icon: ImageVector, title: String, desc: String, onClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(18.dp)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp)
+            )
             Spacer(Modifier.width(14.dp))
             Column {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    desc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

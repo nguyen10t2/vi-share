@@ -1,8 +1,12 @@
 package dev.vishare.app.transfer
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.vishare.app.ui.Language
@@ -46,8 +50,10 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     private var pollJob: Job? = null
     private var hostRetryJob: Job? = null
+
     /** Hết hạn QR của máy chủ — báo UI đúng lúc, không hiện mã chết. */
     private var inviteExpiryJob: Job? = null
+
     /** Giữ cho việc gửi tuần tự — file mới chờ file cũ xong. */
     private val sendMutex = Mutex()
     private val nextKey = AtomicLong(0)
@@ -56,11 +62,16 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private val incomingKeys = ConcurrentHashMap<ULong, Long>()
 
     /** Mục feed đang truyền (để map tiến độ từ Rust vào đúng mục). */
-    @Volatile private var activeKey: Long? = null
+    @Volatile
+    private var activeKey: Long? = null
+
     /** Mốc đo tốc độ. */
-    @Volatile private var transferStart = 0L
-    @Volatile private var lastSent = 0L
-    @Volatile private var lastSentAt = 0L
+    @Volatile
+    private var transferStart = 0L
+    @Volatile
+    private var lastSent = 0L
+    @Volatile
+    private var lastSentAt = 0L
 
     init {
         runner.onInvitation = ::applyInvitation
@@ -95,7 +106,13 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     override fun showMyQr() {
         if (!runner.isWifiEnabled()) {
-            reportProblem(Problem(ProblemKind.HostUnavailable))
+            reportProblem(Problem(ProblemKind.WifiDisabled))
+            return
+        }
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+        else Manifest.permission.ACCESS_FINE_LOCATION
+        if (ContextCompat.checkSelfPermission(app, permission) != PackageManager.PERMISSION_GRANTED) {
+            reportProblem(Problem(ProblemKind.WifiPermissionMissing))
             return
         }
         _state.update { it.copy(phase = Phase.Hosting, invite = null, inviteExpired = false, problem = null) }
@@ -143,7 +160,15 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         val key = nextKey.incrementAndGet()
         // Xếp hàng tuần tự: file mới chờ file cũ xong (không đè tiến độ, không mất file).
         _state.update {
-            it.copy(transfers = it.transfers + TransferItem(key, name, size, outgoing = true, status = TransferStatus.Queued))
+            it.copy(
+                transfers = it.transfers + TransferItem(
+                    key,
+                    name,
+                    size,
+                    outgoing = true,
+                    status = TransferStatus.Queued
+                )
+            )
         }
         viewModelScope.launch(Dispatchers.IO) {
             sendMutex.withLock {
@@ -299,10 +324,12 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
             lastSent = 0
             lastSentAt = 0
             _state.update {
-                it.copy(transfers = it.transfers + TransferItem(
-                    key, incoming.filename, incoming.size.toLong(),
-                    outgoing = false, status = TransferStatus.Receiving,
-                ))
+                it.copy(
+                    transfers = it.transfers + TransferItem(
+                        key, incoming.filename, incoming.size.toLong(),
+                        outgoing = false, status = TransferStatus.Receiving,
+                    )
+                )
             }
             accept(incoming.fileId, incoming.filename)
         }
@@ -370,6 +397,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     private companion object {
         const val POLL_INTERVAL_MS = 300L
+
         // Tự thử lại khi QR không tới (channel P2P chết / hệ thống dọn nhóm).
         const val HOST_RETRY_MAX = 3
         const val HOST_RETRY_INTERVAL_MS = 8_000L

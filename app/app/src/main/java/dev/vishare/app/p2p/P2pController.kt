@@ -66,7 +66,7 @@ class P2pController(
             manager.requestConnectionInfo(channel) { info ->
                 log(
                     "Connection: formed=${info.groupFormed}, GO=${info.isGroupOwner}," +
-                        " address=${info.groupOwnerAddress?.hostAddress}",
+                            " address=${info.groupOwnerAddress?.hostAddress}",
                 )
                 if (info.groupFormed) {
                     refreshP2pAddress(info)
@@ -98,22 +98,56 @@ class P2pController(
 
     /** A: tạo nhóm P2P. 6 GHz (API 36+) → 5 GHz cùng kênh STA → 5 GHz → AUTO → mặc định. */
     @SuppressLint("InlinedApi") // GROUP_OWNER_BAND_6GHZ chỉ có từ API 36
-    fun createGroup() {
+    fun createGroup(onFailure: () -> Unit = {}, isActive: () -> Boolean = { true }) {
+        fun fail(message: String) {
+            if (!isActive()) return
+            log(message)
+            onFailure()
+        }
+
+        fun createDefault() {
+            if (!isActive()) return
+            val active = channel ?: return fail("createGroup: chưa có channel")
+            try {
+                manager.createGroup(active, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        if (isActive()) log("createGroup: success")
+                    }
+
+                    override fun onFailure(reason: Int) = fail("createGroup: failed=$reason")
+                })
+            } catch (error: SecurityException) {
+                fail("createGroup: ${error.javaClass.simpleName}:${error.message}")
+            }
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             // API < 29 không chọn được băng — hệ thống tự quyết.
-            manager.createGroup(channel, listener("createGroup"))
+            createDefault()
             return
         }
         val (ssid, passphrase) = randomGroupCredentials()
         fun tryFive() {
-            createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
+            createGroupWithBand(
+                ssid,
+                passphrase,
+                WifiP2pConfig.GROUP_OWNER_BAND_5GHZ,
+                isActive = isActive,
+                onError = ::fail
+            ) {
                 log("createGroup: 5 GHz thất bại — thử AUTO")
-                createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_AUTO) {
+                createGroupWithBand(
+                    ssid,
+                    passphrase,
+                    WifiP2pConfig.GROUP_OWNER_BAND_AUTO,
+                    isActive = isActive,
+                    onError = ::fail
+                ) {
                     log("createGroup: AUTO thất bại — dùng createGroup mặc định")
-                    manager.createGroup(channel, listener("createGroup"))
+                    createDefault()
                 }
             }
         }
+
         // Cùng kênh với STA tránh chạy 2 băng cùng lúc (đo được 9.9 → 25 MB/s).
         fun tryStaFrequency() {
             val frequency = staFrequencyMhz()
@@ -125,10 +159,18 @@ class P2pController(
                     tryFive()
                 },
                 frequencyMhz = frequency,
+                isActive = isActive,
+                onError = ::fail,
             )
         }
         if (Build.VERSION.SDK_INT >= 36) {
-            createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_6GHZ) {
+            createGroupWithBand(
+                ssid,
+                passphrase,
+                WifiP2pConfig.GROUP_OWNER_BAND_6GHZ,
+                isActive = isActive,
+                onError = ::fail
+            ) {
                 log("createGroup: 6 GHz thất bại — thử kênh STA")
                 tryStaFrequency()
             }
@@ -159,24 +201,34 @@ class P2pController(
         passphrase: String,
         band: Int,
         frequencyMhz: Int? = null,
+        isActive: () -> Boolean,
+        onError: (String) -> Unit,
         onFailure: () -> Unit,
     ) {
+        if (!isActive()) return
         val builder = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(passphrase)
         if (frequencyMhz != null) builder.setGroupOperatingFrequency(frequencyMhz)
         else builder.setGroupOperatingBand(band)
         val config = builder.build()
-        val active = channel ?: return log("createGroup: chưa có channel")
+        val active = channel ?: return onError("createGroup: chưa có channel")
         val label = frequencyMhz?.let { "freq=$it" } ?: "band=$band"
-        manager.createGroup(active, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() = log("createGroup($label): success")
+        try {
+            manager.createGroup(active, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    if (isActive()) log("createGroup($label): success")
+                }
 
-            override fun onFailure(reason: Int) {
-                log("createGroup($label): failed=$reason")
-                onFailure()
-            }
-        })
+                override fun onFailure(reason: Int) {
+                    if (!isActive()) return
+                    log("createGroup($label): failed=$reason")
+                    onFailure()
+                }
+            })
+        } catch (error: SecurityException) {
+            onError("createGroup: ${error.javaClass.simpleName}:${error.message}")
+        }
     }
 
     /** SSID/pass P2P hợp lệ (SSID bắt đầu `DIRECT-xy`, pass 8–63 ASCII). */
@@ -209,8 +261,8 @@ class P2pController(
                                 manager.requestConnectionInfo(channel) { info ->
                                     log(
                                         "Connection (fallback): formed=${info.groupFormed}," +
-                                            " GO=${info.isGroupOwner}," +
-                                            " address=${info.groupOwnerAddress?.hostAddress}",
+                                                " GO=${info.isGroupOwner}," +
+                                                " address=${info.groupOwnerAddress?.hostAddress}",
                                     )
                                     if (info.groupFormed) refreshP2pAddress(info)
                                 }
@@ -293,7 +345,7 @@ class P2pController(
         cm.allNetworks.forEach { network ->
             log(
                 "network=${network.networkHandle} iface=${cm.getLinkProperties(network)?.interfaceName} " +
-                    "caps=${cm.getNetworkCapabilities(network)}",
+                        "caps=${cm.getNetworkCapabilities(network)}",
             )
         }
     }
