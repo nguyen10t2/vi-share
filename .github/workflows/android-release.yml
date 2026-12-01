@@ -2,7 +2,7 @@ name: Android release APK
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -18,16 +18,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      # Runner ubuntu-latest đã có Android SDK — setup-android@v3 gọi `sdkmanager tools`
-      # (gói đã bị xóa) nên không dùng nữa.
-      - name: Expose Android SDK home
-        run: echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+      - uses: android-actions/setup-android@v3
       - name: Install Android SDK and NDK
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | head -1)
-          test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null
-          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;29.0.14206865"
       - name: Install Rust targets
         run: |
           rustup toolchain install stable --profile minimal
