@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
@@ -95,7 +96,8 @@ class P2pController(
         channel?.let { manager.stopPeerDiscovery(it, null) }
     }
 
-    /** A: tạo nhóm P2P. Ưu tiên 5 GHz (nhanh hơn hẳn 2.4 GHz), fallback AUTO rồi mặc định. */
+    /** A: tạo nhóm P2P. 6 GHz (API 36+) → 5 GHz cùng kênh STA → 5 GHz → AUTO → mặc định. */
+    @SuppressLint("InlinedApi") // GROUP_OWNER_BAND_6GHZ chỉ có từ API 36
     fun createGroup() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             // API < 29 không chọn được băng — hệ thống tự quyết.
@@ -103,34 +105,68 @@ class P2pController(
             return
         }
         val (ssid, passphrase) = randomGroupCredentials()
-        createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
-            log("createGroup: 5 GHz thất bại — thử AUTO")
-            createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_AUTO) {
-                log("createGroup: AUTO thất bại — dùng createGroup mặc định")
-                manager.createGroup(channel, listener("createGroup"))
+        fun tryFive() {
+            createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
+                log("createGroup: 5 GHz thất bại — thử AUTO")
+                createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_AUTO) {
+                    log("createGroup: AUTO thất bại — dùng createGroup mặc định")
+                    manager.createGroup(channel, listener("createGroup"))
+                }
             }
         }
+        // Cùng kênh với STA tránh chạy 2 băng cùng lúc (đo được 9.9 → 25 MB/s).
+        fun tryStaFrequency() {
+            val frequency = staFrequencyMhz()
+            if (frequency == null) return tryFive()
+            createGroupWithBand(
+                ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ,
+                onFailure = {
+                    log("createGroup: kênh $frequency thất bại — thử băng 5 GHz")
+                    tryFive()
+                },
+                frequencyMhz = frequency,
+            )
+        }
+        if (Build.VERSION.SDK_INT >= 36) {
+            createGroupWithBand(ssid, passphrase, WifiP2pConfig.GROUP_OWNER_BAND_6GHZ) {
+                log("createGroup: 6 GHz thất bại — thử kênh STA")
+                tryStaFrequency()
+            }
+        } else tryStaFrequency()
     }
 
-    /** `createGroup` có SSID/pass tự sinh + băng chỉ định; thất bại gọi [onFailure]. */
+    /** Tần số Wi-Fi STA đang nối (MHz), chỉ nhận dải 5 GHz. */
+    @SuppressLint("MissingPermission", "Deprecated")
+    private fun staFrequencyMhz(): Int? = try {
+        val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val frequency = wifi?.connectionInfo?.frequency ?: -1
+        frequency.takeIf { it in 4900..5925 }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** `createGroup` có SSID/pass tự sinh; chọn frequency hoặc band (Android cấm dùng cả hai). */
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun createGroupWithBand(
         ssid: String,
         passphrase: String,
         band: Int,
+        frequencyMhz: Int? = null,
         onFailure: () -> Unit,
     ) {
-        val config = WifiP2pConfig.Builder()
+        val builder = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(passphrase)
-            .setGroupOperatingBand(band)
-            .build()
+        if (frequencyMhz != null) builder.setGroupOperatingFrequency(frequencyMhz)
+        else builder.setGroupOperatingBand(band)
+        val config = builder.build()
         val active = channel ?: return log("createGroup: chưa có channel")
+        val label = frequencyMhz?.let { "freq=$it" } ?: "band=$band"
         manager.createGroup(active, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() = log("createGroup(band=$band): success")
+            override fun onSuccess() = log("createGroup($label): success")
 
             override fun onFailure(reason: Int) {
-                log("createGroup(band=$band): failed=$reason")
+                log("createGroup($label): failed=$reason")
                 onFailure()
             }
         })

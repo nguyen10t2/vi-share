@@ -45,8 +45,6 @@ class TransferRunner private constructor(context: Context) {
         System.loadLibrary("vishare_ffi")
     }
 
-    /** Bổ sung cho UI: luôn luôn có logcat, [onLog] là kênh thêm cho màn hình. */
-    var onLog: (String) -> Unit = {}
     var onInvitation: (payload: String, expiresInSecs: Long) -> Unit = { _, _ -> }
     var onSas: (String) -> Unit = {}
 
@@ -107,7 +105,6 @@ class TransferRunner private constructor(context: Context) {
 
     private fun log(message: String) {
         Log.i(TAG, message)
-        onLog(message)
     }
 
     /** Đăng ký broadcast Wi-Fi P2P (idempotent — UI và receiver dùng chung instance). */

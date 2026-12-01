@@ -179,6 +179,29 @@ này chưa được chạy trong lần nghiên cứu này.
   (209.7 MB trong ~8.2 s), so với ~3.6–5 MB/s trên 2.4 GHz — nhanh hơn ~5–7 lần.
   BLAKE3 hai phía khớp, không đổi QUIC/TLS/SAS.
 
+### Thử tối ưu 2026-12-01 (OPPO PLD110 ↔ vivo V2361A, API 36, 200 MiB)
+
+Harness adb headless (`TransferTriggerReceiver` + `big200.bin`), 3 vòng/điều kiện,
+đo từ `send begin` tới `send result` bằng log epoch; BLAKE3 khớp mọi vòng.
+
+| Cấu hình | MB/s | Median |
+|---|---|---|
+| GO tự chọn kênh (5180–5805 MHz), chunk 256 KiB | 9.92 / 10.55 / 9.57 | 9.92 |
+| GO tự chọn kênh, chunk 1 MiB | 10.94 / 5.77 / 8.68 | 8.68 |
+| Ép GO = kênh STA 5765 MHz (hardcode), chunk 256 KiB | 25.31 / 25.50 / 25.31 | **25.31** |
+| Tự đọc kênh STA qua `WifiManager`, chunk 256 KiB | 25.22 / 26.31 (2 vòng) | 25.77 |
+
+- **Nguyên nhân là kênh, không phải buffer hay log**: STA của cả hai máy nằm ở
+  5765 MHz. Khi GO tự chọn 5180/5220/5240/5805 MHz, máy phải chạy hai băng cùng
+  lúc → ~9.9 MB/s. Ép GO đúng 5765 MHz → ~25.3 MB/s, ổn định 3/3. Vòng nhanh nhất
+  trước đó (26,45 MB/s) chính là bản có thêm log tạm → log không phải nút thắt.
+- **6 GHz**: `GROUP_OWNER_BAND_6GHZ` (giá trị 3) trả `failed=0` trên cả hai máy →
+  giữ fallback (gần như không tốn chi phí, tự dùng trên máy hỗ trợ sau này).
+- **Buffer 1 MiB** không cải thiện → giữ 256 KiB. **Flush / allocation / concurrency /
+  flow-control** giữ nguyên (xem §6; cửa sổ quinn đã dư so với BDP ở 25 MB/s).
+- **Lưu ý API**: `setGroupOperatingFrequency` và `setGroupOperatingBand` loại trừ
+  nhau (`IllegalStateException` nếu set cả hai). Ép kênh thất bại → fallback
+  band 5 GHz → AUTO → `createGroup` mặc định. Kênh STA chỉ lấy khi nằm trong 5 GHz.
 
 ## 7. Rủi ro / tradeoff
 

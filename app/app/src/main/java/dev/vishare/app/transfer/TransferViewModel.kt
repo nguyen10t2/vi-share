@@ -63,7 +63,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     @Volatile private var lastSentAt = 0L
 
     init {
-        runner.onLog = ::appendLog
         runner.onInvitation = ::applyInvitation
         runner.onSas = { sas -> _state.update { it.copy(sas = sas) } }
         runner.onPaired = { peer ->
@@ -86,7 +85,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     override fun onCleared() {
         // Runner là singleton dùng chung với adb receiver — chỉ gỡ callback của UI.
-        runner.onLog = {}
         runner.onInvitation = { _, _ -> }
         runner.onSas = {}
         runner.onPaired = {}
@@ -108,12 +106,11 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         hostRetryJob?.cancel()
         runner.host()
         hostRetryJob = viewModelScope.launch {
-            repeat(HOST_RETRY_MAX) { attempt ->
+            repeat(HOST_RETRY_MAX) {
                 delay(HOST_RETRY_INTERVAL_MS)
                 val current = _state.value
                 // Xong (đã có QR) hoặc đã chuyển trạng thái → dừng.
                 if (current.phase != Phase.Hosting || current.invite != null) return@launch
-                appendLog("QR chưa tới — thử lại (${attempt + 1}/$HOST_RETRY_MAX)")
                 runner.host()
             }
             // Hết lượt mà vẫn không có QR → báo, không quay vô hạn.
@@ -183,7 +180,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         incomingKeys.clear()
         runner.reset()
         TransferForegroundService.stop(getApplication())
-        _state.update { TransferUiState(logs = it.logs) }
+        _state.update { TransferUiState() }
     }
 
     override fun dismissProblem() {
@@ -203,10 +200,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private fun saveSettings(settings: UiSettings) {
         _uiSettings.value = settings
         store.save(settings)
-    }
-
-    private fun appendLog(message: String) {
-        _state.update { it.copy(logs = (it.logs + message).takeLast(LOG_CAP)) }
     }
 
     /** Có QR mới: hiện lên + hẹn giờ báo hết hạn đúng TTL Rust trả về. */
@@ -233,7 +226,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
      * Lỗi truyền file → giữ phiên, chỉ hiện băng lỗi (mục feed đã đánh dấu thất bại).
      */
     private fun handleProblem(problem: Problem) {
-        appendLog("lỗi: ${problem.kind}${problem.detail?.let { " — $it" } ?: ""}")
         if (problem.kind == ProblemKind.TransferFailed) {
             _state.update { it.copy(problem = problem) }
             return
@@ -331,7 +323,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
             pendingTargets.clear()
             incomingKeys.clear()
             accepting.clear()
-            appendLog("lỗi transfer: $error")
             reportProblem(Problem(ProblemKind.TransferFailed, error))
             return
         }
@@ -374,7 +365,6 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     }
 
     private companion object {
-        const val LOG_CAP = 200
         const val POLL_INTERVAL_MS = 300L
         // Tự thử lại khi QR không tới (channel P2P chết / hệ thống dọn nhóm).
         const val HOST_RETRY_MAX = 3
