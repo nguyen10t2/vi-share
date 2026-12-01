@@ -18,7 +18,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: android-actions/setup-android@v3
+      # Runner ubuntu-latest đã có Android SDK — setup-android@v3 gọi `sdkmanager tools`
+      # (gói đã bị xóa) nên không dùng nữa.
+      - name: Expose Android SDK home
+        run: echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
       - name: Install Android SDK and NDK
         run: sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;29.0.14206865"
       - name: Install Rust targets
