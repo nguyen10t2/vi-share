@@ -1,15 +1,39 @@
 # ViShare
 
-ViShare là ứng dụng Android thử nghiệm chia sẻ file trực tiếp giữa hai thiết bị qua Wi-Fi Direct. Giao diện Kotlin/Jetpack Compose quản lý kết nối và file; lõi Rust xử lý ghép nối, QUIC/TLS và truyền dữ liệu. Dự án không cần tài khoản hay máy chủ trung gian cho luồng Wi-Fi Direct.
+**Chia sẻ file trực tiếp giữa hai thiết bị Android với lõi Rust và QUIC.** ViShare sử dụng Wi-Fi Direct để tạo kết nối cục bộ, không cần tài khoản, Internet hay máy chủ trung gian trong luồng này. Một máy tạo mã QR, máy còn lại quét để ghép nối; sau đó cả hai đều có thể gửi file.
 
-## Chức năng và giới hạn hiện tại
+**Trạng thái:** MVP thử nghiệm, đã truyền file giữa các thiết bị thật. [Tải APK mới nhất](https://github.com/nguyen10t2/vi-share/releases/latest) · [Các bản phát hành](https://github.com/nguyen10t2/vi-share/releases)
 
-- Một máy tạo mã QR, máy còn lại quét để tham gia nhóm Wi-Fi Direct và kết nối. Mã mời có thời hạn; có thể tạo lại khi hết hạn.
-- Sau khi ghép nối, cả hai máy đều có thể chọn file để gửi; file gửi được xếp hàng tuần tự. Giao diện hiển thị trạng thái, tiến độ, tốc độ và nhật ký; hỗ trợ tiếng Việt/Anh và giao diện sáng/tối.
-- File nhận được lưu vào `Download/ViShare`: Android 10 trở lên dùng MediaStore, Android 8–9 dùng file API. Ứng dụng dùng foreground service và khóa Wi-Fi/CPU để hỗ trợ truyền khi màn hình tắt.
-- Rust dùng Quinn/QUIC, TLS, mã kiểm tra SAS và BLAKE3 để kiểm tra dữ liệu. **Luồng ứng dụng hiện tự xác nhận SAS và tự chấp nhận file đến**, không yêu cầu người dùng xác nhận từng lần. Không coi việc hiển thị SAS là xác minh thủ công bắt buộc; chỉ kết nối với thiết bị đáng tin cậy.
-- Đây là bản thử nghiệm, không nên coi là bản phát hành bảo mật: manifest vẫn export các broadcast receiver dành cho smoke test và điều khiển truyền file qua adb. Màn hình PoC và các đường thử nghiệm vẫn có trong app.
-- Android 8.0 trở lên (API 26), thiết bị cần hỗ trợ Wi-Fi Direct; bản build hiện chỉ đóng gói thư viện native cho `arm64-v8a` và `armeabi-v7a`, không phải x86/x86_64.
+## Tốc độ thực nghiệm
+
+Một lượt đo nội bộ ghi nhận thông lượng payload khoảng **205 Mbps** khi truyền tệp 209,7 MB trong 8,2 giây giữa OPPO PLD110 (group owner) và vivo V2361A qua nhóm Wi-Fi Direct ở 5765 MHz. Hash BLAKE3 của tệp nhận khớp. Tốc độ được tính theo byte tệp và thời gian ghi nhận: `209,7 × 8 / 8,2 ≈ 204,6 Mbps`; 1 MB/s = 8 Mbps.
+
+Đây là **một kết quả thực nghiệm, không phải tốc độ bảo đảm hay benchmark đối chứng**. Số lượt lặp và điều kiện đo chưa đầy đủ; kết quả thực tế phụ thuộc thiết bị, mạng, khoảng cách, lưu trữ và cách tính thời gian. Chưa có đủ dữ liệu để kết luận QUIC nhanh hơn các ứng dụng hoặc giao thức khác. Chi tiết: [tài liệu nghiên cứu](docs/research/p2p-private-lan.md) và [báo cáo](docs/report.tex).
+
+## Công nghệ
+
+| Thành phần | Vai trò |
+| --- | --- |
+| **Rust** | Lõi ghép nối, giao thức và truyền file; chia sẻ API với Android qua UniFFI. |
+| **Tokio** | Điều phối các tác vụ bất đồng bộ trong lõi. |
+| **QUIC / Quinn** | Truyền dữ liệu tin cậy qua UDP, dùng stream điều khiển và stream dữ liệu. ViShare dùng giao thức riêng trên QUIC, không phải HTTP/3. |
+| **TLS 1.3 / Rustls** | Bảo vệ kết nối; máy quét kiểm tra vân tay chứng chỉ từ mã QR. |
+| **BLAKE3** | Kiểm tra tính toàn vẹn nội dung file sau khi truyền. |
+| **Kotlin / Jetpack Compose** | Giao diện Android, quản lý quyền, file và tích hợp Wi-Fi Direct. |
+
+## Tính năng MVP
+
+- Ghép nối bằng QR có thời hạn; không cần nhập địa chỉ hoặc tạo tài khoản.
+- Gửi file từ cả hai phía sau khi ghép nối; các lượt gửi được xếp hàng tuần tự. Hiển thị trạng thái, tiến độ và tốc độ.
+- Lưu file nhận vào `Download/ViShare`; hỗ trợ giao diện tiếng Việt/Anh và sáng/tối.
+- Foreground service cùng khóa Wi-Fi/CPU hỗ trợ truyền khi màn hình tắt; khả năng duy trì thực tế phụ thuộc Android và nhà sản xuất.
+- Hỗ trợ Android 8.0 trở lên (API 26), thiết bị ARM có Wi-Fi Direct. APK hiện đóng gói native cho `arm64-v8a` và `armeabi-v7a`, không có thư viện Rust cho x86/x86_64.
+
+## Bảo mật và giới hạn
+
+ViShare mã hóa kết nối bằng QUIC/TLS và ghim vân tay chứng chỉ từ QR. Tuy nhiên, **app hiện tự xác nhận mã SAS và tự chấp nhận file đến**; việc hiển thị SAS không có nghĩa người dùng bắt buộc đối chiếu mã. Chỉ ghép nối với thiết bị và mã QR đáng tin cậy.
+
+Đây chưa phải bản phát hành bảo mật hoàn thiện: manifest vẫn export các broadcast receiver phục vụ smoke test và điều khiển qua adb; các đường thử nghiệm vẫn có trong app. APK các bản phát hành hiện tại được ký bằng debug key, không phải khóa phát hành sản xuất. Tốc độ và khả năng hoạt động trên các thiết bị/OEM khác nhau chưa được kiểm chứng đầy đủ.
 
 ## Cấu trúc
 
@@ -54,7 +78,7 @@ Trên Windows dùng `gradlew.bat` thay `./gradlew`. APK debug nằm tại `app/a
 
 ### APK release trên GitHub Actions
 
-Workflow `.github/workflows/android-release.yml` chạy khi push lên nhánh `main` hoặc chạy thủ công qua **Actions**. Sau khi build, ký và kiểm tra chữ ký, workflow tải APK lên artifact `ViShare-release-apk` trong lần chạy đó; workflow không tạo GitHub Release.
+Workflow `.github/workflows/android-release.yml` cấu hình chạy khi push lên nhánh `main` hoặc chạy thủ công qua **Actions**. Nhánh mặc định hiện là `master`, nên push lên `master` không tự kích hoạt workflow này. Sau khi build, ký và kiểm tra chữ ký, workflow tải APK lên artifact `ViShare-release-apk` trong lần chạy đó; workflow không tạo GitHub Release.
 
 Trong repository **Settings → Secrets and variables → Actions**, cấu hình các repository secret:
 
