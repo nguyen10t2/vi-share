@@ -14,7 +14,7 @@ pub use receiver::Receiver;
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -48,14 +48,14 @@ pub struct IncomingFile {
 }
 
 /// Nơi ghi file nhận được: đường dẫn hoặc FD bàn giao từ Android (SAF).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Target {
     Path(PathBuf),
-    /// FD sở hữu bởi bên gọi (Kotlin đã `detachFd`); Rust đóng đúng 1 lần khi drop.
-    Fd(RawFd),
+    /// OwnedFd bàn giao từ Kotlin (`detachFd`) — tự đóng ở mọi nhánh lỗi, kể cả khi chưa mở File.
+    Fd(OwnedFd),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Decision {
     Accept(Target),
     Reject(RejectReason),
@@ -290,6 +290,17 @@ impl Sender {
                 blake3: actual,
             })
             .await?;
+
+        // Chờ người nhận verify xong mới báo Done — digest sai phía nhận không bị che thành công.
+        let done = tokio::time::timeout(COMPLETE_TIMEOUT, responses.recv())
+            .await
+            .map_err(|_| TransferError::Timeout(COMPLETE_TIMEOUT))?
+            .ok_or(TransferError::Closed)?;
+        match done {
+            Msg::TransferDone { file_id: id } if id == file_id => {}
+            Msg::TransferCancel { .. } => return Err(TransferError::Cancelled),
+            other => return Err(TransferError::UnexpectedMessage(format!("{other:?}"))),
+        }
 
         Ok(Completed {
             file_id,

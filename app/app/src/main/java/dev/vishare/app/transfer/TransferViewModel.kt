@@ -61,17 +61,21 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     private val pendingTargets = ConcurrentHashMap<ULong, TargetFd>()
     private val incomingKeys = ConcurrentHashMap<ULong, Long>()
 
-    /** Mục feed đang truyền (để map tiến độ từ Rust vào đúng mục). */
+    /** Mục feed đang truyền — tách gửi/nhận để 2 chiều cùng lúc không gán nhầm tiến độ. */
     @Volatile
-    private var activeKey: Long? = null
+    private var activeSendKey: Long? = null
+    @Volatile
+    private var activeReceiveKey: Long? = null
 
-    /** Mốc đo tốc độ. */
-    @Volatile
-    private var transferStart = 0L
+    /** Mốc đo tốc độ theo từng chiều. */
     @Volatile
     private var lastSent = 0L
     @Volatile
     private var lastSentAt = 0L
+    @Volatile
+    private var lastReceived = 0L
+    @Volatile
+    private var lastReceivedAt = 0L
 
     init {
         runner.onInvitation = ::applyInvitation
@@ -172,8 +176,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         }
         viewModelScope.launch(Dispatchers.IO) {
             sendMutex.withLock {
-                activeKey = key
-                transferStart = System.currentTimeMillis()
+                activeSendKey = key
                 lastSent = 0
                 lastSentAt = 0
                 _state.update { s ->
@@ -182,7 +185,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                     })
                 }
                 val sent = runner.sendUri(uri)
-                activeKey = null
+                activeSendKey = null
                 if (sent == null) reportProblem(Problem(ProblemKind.TransferFailed))
                 _state.update { s ->
                     s.copy(transfers = s.transfers.map {
@@ -202,7 +205,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         hostRetryJob = null
         inviteExpiryJob?.cancel()
         inviteExpiryJob = null
-        activeKey = null
+        activeSendKey = null
+        activeReceiveKey = null
         pendingTargets.values.forEach { runCatching(it::discard) }
         pendingTargets.clear()
         accepting.clear()
@@ -265,7 +269,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         hostRetryJob = null
         inviteExpiryJob?.cancel()
         inviteExpiryJob = null
-        activeKey = null
+        activeSendKey = null
+        activeReceiveKey = null
         pendingTargets.values.forEach { runCatching(it::discard) }
         pendingTargets.clear()
         accepting.clear()
@@ -319,10 +324,9 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         if (incoming != null && accepting.add(incoming.fileId)) {
             val key = nextKey.incrementAndGet()
             incomingKeys[incoming.fileId] = key
-            activeKey = key
-            transferStart = System.currentTimeMillis()
-            lastSent = 0
-            lastSentAt = 0
+            activeReceiveKey = key
+            lastReceived = 0
+            lastReceivedAt = 0
             _state.update {
                 it.copy(
                     transfers = it.transfers + TransferItem(
@@ -344,11 +348,11 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                     it.copy(status = TransferStatus.Done, name = d.filename, size = d.size.toLong(), savedPath = path)
                 }
             }
-            activeKey = null
+            if (activeReceiveKey == key) activeReceiveKey = null
         }
         snap.error?.let { error ->
-            activeKey?.let { key -> updateItem(key) { it.copy(status = TransferStatus.Failed, error = error) } }
-            activeKey = null
+            activeReceiveKey?.let { key -> updateItem(key) { it.copy(status = TransferStatus.Failed, error = error) } }
+            activeReceiveKey = null
             // Không để lại file dở IS_PENDING / FD rò khi transfer lỗi.
             pendingTargets.values.forEach { runCatching(it::discard) }
             pendingTargets.clear()
@@ -366,15 +370,23 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
     }
 
     private fun applyProgress(progress: ProgressInfo) {
-        val key = activeKey ?: return
+        val key = if (progress.sending) activeSendKey else activeReceiveKey
+        if (key == null) return
         val now = System.currentTimeMillis()
-        val sent = progress.sent.toLong()
-        val speed = if (lastSentAt > 0 && now > lastSentAt && sent >= lastSent) {
-            (sent - lastSent) * 1000 / (now - lastSentAt)
+        val done = progress.sent.toLong()
+        val lastBytes = if (progress.sending) lastSent else lastReceived
+        val lastAt = if (progress.sending) lastSentAt else lastReceivedAt
+        val speed = if (lastAt > 0 && now > lastAt && done >= lastBytes) {
+            (done - lastBytes) * 1000 / (now - lastAt)
         } else 0L
-        lastSent = sent
-        lastSentAt = now
-        updateItem(key) { it.copy(sent = sent, size = progress.total.toLong(), speedBytesPerSec = speed) }
+        if (progress.sending) {
+            lastSent = done
+            lastSentAt = now
+        } else {
+            lastReceived = done
+            lastReceivedAt = now
+        }
+        updateItem(key) { it.copy(sent = done, size = progress.total.toLong(), speedBytesPerSec = speed) }
     }
 
     /** Mở file đích rồi bàn fd cho Rust; commit/discard khi xong hoặc huỷ. */

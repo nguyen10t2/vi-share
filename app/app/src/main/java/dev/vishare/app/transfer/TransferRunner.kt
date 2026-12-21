@@ -176,13 +176,17 @@ class TransferRunner private constructor(context: Context) {
     }
 
     /** A qua Wi-Fi LAN hiện hữu — fallback khi OEM chặn P2P (đã gặp trên Xiaomi V2217). */
-    fun hostLan() = executor.execute {
-        val address = NetworkInterface.getByName("wlan0")?.inetAddresses?.toList()
-            ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.hostAddress
-        if (address.isNullOrEmpty()) return@execute log("LAN HOST: no wlan0 address")
-        forcedAddress = address
-        log("LAN HOST: using $address")
-        hostSession()
+    fun hostLan() {
+        closeSession()
+        role = ROLE_HOST
+        executor.execute {
+            val address = NetworkInterface.getByName("wlan0")?.inetAddresses?.toList()
+                ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.hostAddress
+            if (address.isNullOrEmpty()) return@execute log("LAN HOST: no wlan0 address")
+            forcedAddress = address
+            log("LAN HOST: using $address")
+            hostSession()
+        }
     }
 
     /** B: tham gia phiên theo mã mời — tự join group P2P (nếu có trong QR) rồi kết nối. */
@@ -368,7 +372,7 @@ class TransferRunner private constructor(context: Context) {
                     // Chờ lâu hơn TTL để UI kịp báo "mã hết hạn" trước khi accept bỏ cuộc.
                     active.accept((info.expiresInSecs + ACCEPT_GRACE_SEC).toUInt())
                     if (session !== active) return@execute // người dùng đã tạo phiên mới
-                    log("accept: ok SAS=${active.sas()} state=${active.state()}")
+                    log("accept: ok state=${active.state()}")
                     onSas(active.sas())
                     onPaired(active.peerName())
                     runAutoTransfer()
@@ -400,7 +404,7 @@ class TransferRunner private constructor(context: Context) {
                 // connect() tự join HELLO + xác nhận SAS ngầm → trả về khi đã Paired.
                 active.connect(CONFIRM_TIMEOUT_SEC)
                 if (session !== active) return@execute
-                log("connect: ok SAS=${active.sas()} state=${active.state()}")
+                log("connect: ok state=${active.state()}")
                 onSas(active.sas())
                 onPaired(active.peerName())
                 runAutoTransfer()

@@ -65,6 +65,10 @@ pub enum Msg {
         file_id: u64,
         offset: u64,
     },
+    /// Người nhận xác nhận đã verify BLAKE3 — người gửi chỉ báo Done sau message này.
+    TransferDone {
+        file_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +90,8 @@ impl Msg {
             | Msg::FileMetadata { file_id, .. }
             | Msg::FileComplete { file_id, .. }
             | Msg::ResumeRequest { file_id, .. }
-            | Msg::ResumeAck { file_id, .. } => Some(*file_id),
+            | Msg::ResumeAck { file_id, .. }
+            | Msg::TransferDone { file_id } => Some(*file_id),
             Msg::Hello { .. } | Msg::HelloAck { .. } | Msg::PairConfirm => None,
         }
     }

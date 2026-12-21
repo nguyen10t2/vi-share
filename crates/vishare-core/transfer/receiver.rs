@@ -225,13 +225,23 @@ async fn receive_after_accept(
 
     control.send(&Msg::TransferAccept { file_id }).await?;
 
-    let result = receive_one(incoming, meta_rx, stream_rx, cancel, target, progress).await;
+    let result = receive_one(
+        Arc::clone(&control),
+        incoming,
+        meta_rx,
+        stream_rx,
+        cancel,
+        target,
+        progress,
+    )
+    .await;
     streams.lock().unwrap().remove(&file_id);
     control.unregister(file_id);
     result
 }
 
 async fn receive_one(
+    control: Arc<Control>,
     incoming: IncomingFile,
     mut meta_rx: mpsc::Receiver<Msg>,
     mut stream_rx: mpsc::Receiver<RecvStream>,
@@ -268,7 +278,7 @@ async fn receive_one(
         .map_err(|_| TransferError::Timeout(RESPONSE_TIMEOUT))?
         .ok_or(TransferError::Closed)?;
 
-    let mut file = tokio::fs::File::from_std(open_target(&target)?);
+    let mut file = tokio::fs::File::from_std(open_target(target)?);
     progress.begin(&incoming.filename, incoming.size);
     let mut hasher = blake3::Hasher::new();
     let mut written = 0u64;
@@ -325,6 +335,7 @@ async fn receive_one(
     if peer_digest != actual {
         return Err(TransferError::DigestMismatch);
     }
+    control.send(&Msg::TransferDone { file_id }).await?;
 
     Ok(Completed {
         file_id,
@@ -335,7 +346,7 @@ async fn receive_one(
 }
 
 /// Mở nơi ghi: đường dẫn (desktop) hoặc FD Android (SAF, đã detach).
-fn open_target(target: &Target) -> Result<File, TransferError> {
+fn open_target(target: Target) -> Result<File, TransferError> {
     match target {
         Target::Path(path) => Ok(OpenOptions::new()
             .create(true)
@@ -343,10 +354,9 @@ fn open_target(target: &Target) -> Result<File, TransferError> {
             .truncate(true)
             .open(path)?),
         Target::Fd(fd) => {
-            // SAFETY: quyền sở hữu FD chuyển sang Rust; File drop = đóng FD đúng 1 lần.
-            let file = unsafe { File::from_raw_fd(*fd) };
+            let file = File::from(fd);
             // FD "rw" của SAF không tự truncate → cắt về 0, phần dư cũ sẽ làm lệch BLAKE3.
-            let _ = file.set_len(0);
+            file.set_len(0)?;
             Ok(file)
         }
     }

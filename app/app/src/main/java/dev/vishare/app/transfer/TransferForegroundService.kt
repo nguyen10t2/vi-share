@@ -87,9 +87,8 @@ class TransferForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, TransferForegroundService::class.java).setAction(ACTION_STOP),
-            )
+            // stopService an toàn cả khi app đã ở nền (startService sẽ ném IllegalStateException).
+            context.stopService(Intent(context, TransferForegroundService::class.java))
         }
     }
 }

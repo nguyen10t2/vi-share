@@ -2,7 +2,7 @@
 
 > Trạng thái: threat model và mục tiêu bảo mật; core và Android đã triển khai một phần. Các biện pháp đề xuất không mặc nhiên đang được thực thi; khác biệt quan trọng là tự xác nhận SAS và tự nhận file (§6).
 > Ngày: 2026-11-21. Quy ước: **[Fact]** kiểm chứng nguồn chính thức · **[Assumption]** suy luận · **[Recommendation]** đề xuất.
-> Tài liệu này đánh giá **đúng phạm vi thiết kế** — không tuyên bố chống được threat nằm ngoài phạm vi (§7). **Rủi ro hiện có:** `TransferRunner` ghi toàn bộ mã mời (có thể chứa nonce và mật khẩu nhóm) và SAS vào log; audit không secret vẫn chưa đạt.
+> Tài liệu này đánh giá **đúng phạm vi thiết kế** — không tuyên bố chống được threat nằm ngoài phạm vi (§7). Receiver adb/smoke chỉ export ở bản debug; `TransferRunner` không còn ghi SAS vào log, nhưng audit log không secret vẫn chưa đạt (vẫn log SSID/tên file).
 
 ---
 

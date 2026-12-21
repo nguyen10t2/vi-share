@@ -208,6 +208,84 @@ fn pairing_via_payload_and_fd_transfer() {
 }
 
 #[test]
+fn simultaneous_bidirectional_transfers_do_not_collide() {
+    let (host, client, dir) = paired_sessions();
+    let source_a = dir.join("from-host.bin");
+    let source_b = dir.join("from-client.bin");
+    fs::write(&source_a, vec![1u8; 100_000]).unwrap();
+    fs::write(&source_b, vec![2u8; 100_000]).unwrap();
+    let dest_a = dir.join("host-received.bin");
+    let dest_b = dir.join("client-received.bin");
+
+    let send_a = {
+        let host = Arc::clone(&host);
+        let path = source_a.clone();
+        std::thread::spawn(move || {
+            host.request_transfer(
+                File::open(&path).unwrap().into_raw_fd(),
+                "from-host.bin".into(),
+            )
+        })
+    };
+    let send_b = {
+        let client = Arc::clone(&client);
+        let path = source_b.clone();
+        std::thread::spawn(move || {
+            client.request_transfer(
+                File::open(&path).unwrap().into_raw_fd(),
+                "from-client.bin".into(),
+            )
+        })
+    };
+
+    let req_from_client = client.next_request(10).unwrap().expect("A gửi tới B");
+    client
+        .accept_transfer(
+            req_from_client.file_id,
+            File::create(&dest_b).unwrap().into_raw_fd(),
+        )
+        .unwrap();
+    let req_from_host = host.next_request(10).unwrap().expect("B gửi tới A");
+    host.accept_transfer(
+        req_from_host.file_id,
+        File::create(&dest_a).unwrap().into_raw_fd(),
+    )
+    .unwrap();
+
+    send_a.join().unwrap().unwrap();
+    send_b.join().unwrap().unwrap();
+    client.wait_result(30).unwrap().expect("B nhận xong");
+    host.wait_result(30).unwrap().expect("A nhận xong");
+    assert_eq!(fs::read(&dest_a).unwrap(), fs::read(&source_b).unwrap());
+    assert_eq!(fs::read(&dest_b).unwrap(), fs::read(&source_a).unwrap());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn reject_unblocks_accept_without_waiting_for_timeout() {
+    let dir = temp_dir();
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let accept_thread = {
+        let host = Arc::clone(&host);
+        std::thread::spawn(move || host.accept(60))
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    host.reject().unwrap();
+    assert!(accept_thread.join().unwrap().is_err());
+    assert_eq!(host.state(), SessionPhaseFfi::Closed);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn reject_transfer_reports_reason_to_sender() {
     let (host, client, dir) = paired_sessions();
     let source = dir.join("source");

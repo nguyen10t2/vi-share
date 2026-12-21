@@ -33,7 +33,7 @@ Một lượt đo nội bộ ghi nhận thông lượng payload khoảng **205 M
 
 ViShare mã hóa kết nối bằng QUIC/TLS và ghim vân tay chứng chỉ từ QR. Tuy nhiên, **app hiện tự xác nhận mã SAS và tự chấp nhận file đến**; việc hiển thị SAS không có nghĩa người dùng bắt buộc đối chiếu mã. Chỉ ghép nối với thiết bị và mã QR đáng tin cậy.
 
-Đây chưa phải bản phát hành bảo mật hoàn thiện: manifest vẫn export các broadcast receiver phục vụ smoke test và điều khiển qua adb; các đường thử nghiệm vẫn có trong app. APK các bản phát hành hiện tại được ký bằng debug key, không phải khóa phát hành sản xuất. Tốc độ và khả năng hoạt động trên các thiết bị/OEM khác nhau chưa được kiểm chứng đầy đủ.
+Đây chưa phải bản phát hành bảo mật hoàn thiện: broadcast receiver phục vụ smoke test và điều khiển qua adb chỉ được export trong bản debug (bản release đặt `exported=false`), nhưng các đường thử nghiệm vẫn có trong app. APK các bản phát hành hiện tại được ký bằng debug key, không phải khóa phát hành sản xuất. Tốc độ và khả năng hoạt động trên các thiết bị/OEM khác nhau chưa được kiểm chứng đầy đủ.
 
 ## Cấu trúc
 

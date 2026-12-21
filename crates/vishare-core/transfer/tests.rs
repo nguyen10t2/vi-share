@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::UdpSocket;
-use std::os::fd::IntoRawFd;
+use std::os::fd::{IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -316,10 +316,10 @@ async fn transfers_via_file_descriptors() {
 
     // Giả lập Kotlin: mở FD rồi detach (quyền sở hữu sang Rust).
     let source_fd = File::open(&source_path).unwrap().into_raw_fd();
-    let dest_fd = File::create(&dest_path).unwrap().into_raw_fd();
+    let dest_fd: OwnedFd = File::create(&dest_path).unwrap().into();
 
     let receiver = Receiver::start(pair.server.clone(), server_control, move |_| {
-        Decision::Accept(Target::Fd(dest_fd))
+        Decision::Accept(Target::Fd(dest_fd.try_clone().unwrap()))
     });
 
     let sent = sender.send_file_fd(1, source_fd, "fd.bin").await.unwrap();
