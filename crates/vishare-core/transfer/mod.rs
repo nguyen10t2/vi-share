@@ -30,6 +30,8 @@ use crate::protocol::{self, Msg, RejectReason};
 pub const DATA_CHUNK: usize = 256 * 1024;
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const COMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
+// Older peers still wait only 30 seconds for finalization.
+const FINALIZATION_TIMEOUT: Duration = Duration::from_secs(600);
 const FILE_ID_LEN: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +50,30 @@ pub struct IncomingFile {
 }
 
 /// Nơi ghi file nhận được: đường dẫn hoặc FD bàn giao từ Android (SAF).
-#[derive(Debug)]
 pub enum Target {
     Path(PathBuf),
     /// OwnedFd bàn giao từ Kotlin (`detachFd`) — tự đóng ở mọi nhánh lỗi, kể cả khi chưa mở File.
     Fd(OwnedFd),
+    /// Finalize verified data before acknowledging the transfer.
+    Finalize(OwnedFd, Box<dyn FnOnce() -> std::io::Result<()> + Send>),
+    /// The callback must check cancellation before publishing its destination.
+    FinalizeCancellable(
+        OwnedFd,
+        Box<dyn FnOnce(Arc<AtomicBool>) -> std::io::Result<()> + Send>,
+    ),
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Path(path) => f.debug_tuple("Path").field(path).finish(),
+            Self::Fd(fd) => f.debug_tuple("Fd").field(fd).finish(),
+            Self::Finalize(fd, _) => f.debug_tuple("Finalize").field(fd).finish(),
+            Self::FinalizeCancellable(fd, _) => {
+                f.debug_tuple("FinalizeCancellable").field(fd).finish()
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -87,6 +108,10 @@ impl Control {
                 if let Msg::TransferCancel { file_id } = &msg {
                     if let Some(flag) = reader_cancels.lock().unwrap().get(file_id) {
                         flag.store(true, Ordering::Relaxed);
+                    }
+                    let sender = reader_pending.lock().unwrap().get(file_id).cloned();
+                    if let Some(sender) = sender {
+                        let _ = sender.try_send(msg);
                     }
                     continue;
                 }
@@ -204,7 +229,21 @@ impl Sender {
         if let Some(flag) = self.control.cancels.lock().unwrap().get(&file_id) {
             flag.store(true, Ordering::Relaxed);
         }
+        if let Some(sender) = self.control.pending.lock().unwrap().get(&file_id) {
+            let _ = sender.try_send(Msg::TransferCancel { file_id });
+        }
         self.control.send(&Msg::TransferCancel { file_id }).await
+    }
+
+    async fn cancel_with_deadline(&self, file_id: u64, deadline: Duration) {
+        if tokio::time::timeout(deadline, self.cancel(file_id))
+            .await
+            .is_err()
+        {
+            // A timed-out frame may be partially written; never reuse this connection.
+            self.connection
+                .close(0u32.into(), b"control write timed out");
+        }
     }
 
     async fn send_file_stream(
@@ -292,10 +331,17 @@ impl Sender {
             .await?;
 
         // Chờ người nhận verify xong mới báo Done — digest sai phía nhận không bị che thành công.
-        let done = tokio::time::timeout(COMPLETE_TIMEOUT, responses.recv())
-            .await
-            .map_err(|_| TransferError::Timeout(COMPLETE_TIMEOUT))?
-            .ok_or(TransferError::Closed)?;
+        let done = match tokio::time::timeout(FINALIZATION_TIMEOUT, responses.recv()).await {
+            Ok(response) => response.ok_or(TransferError::Closed)?,
+            Err(_) => {
+                self.cancel_with_deadline(file_id, Duration::from_secs(1))
+                    .await;
+                return Err(TransferError::Timeout(FINALIZATION_TIMEOUT));
+            }
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TransferError::Cancelled);
+        }
         match done {
             Msg::TransferDone { file_id: id } if id == file_id => {}
             Msg::TransferCancel { .. } => return Err(TransferError::Cancelled),

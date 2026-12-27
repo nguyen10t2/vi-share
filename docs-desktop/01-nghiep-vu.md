@@ -1,0 +1,108 @@
+# Đặc tả nghiệp vụ ViShare Desktop
+
+**Trạng thái:** dự thảo để thống nhất, không khẳng định tính năng đã triển khai hay cam kết phát hành. Desktop dùng GPUI và core/transport QUIC theo hướng kiến trúc yêu cầu; việc tái sử dụng `vishare-core`, giao thức và khả năng nền tảng cần được đánh giá.
+
+**Quan hệ với README:** tài liệu này diễn giải yêu cầu nghiệp vụ mới; phạm vi MVP và thứ tự phát hành chưa chốt.
+
+## 1. Mục tiêu và ranh giới
+
+Mô hình mục tiêu là phòng máy trường học hoặc quán nét: mỗi LAN có **một admin và một nhóm cố định duy nhất** gồm các máy thành viên. Peer thường chỉ chat và gửi/nhận file với nhau; không tự tạo nhóm, thêm hay xóa thành viên, giám sát, xem hoặc điều khiển máy khác. Chỉ admin quản lý thành viên và yêu cầu xem màn hình, với các điều kiện đồng ý tại mục 2. Điều khiển chuột/bàn phím từ xa nằm ngoài phạm vi hiện tại.
+
+P2P nghĩa là dữ liệu đi trực tiếp giữa các peer khi đường mạng cho phép; admin không mặc định là server hay trung gian cho chat/file. LAN không tự bảo đảm discovery hoặc kết nối do firewall, VLAN, client isolation hay thiếu đường IP/UDP. Không mặc định cần Internet, tài khoản, cloud hay relay. Discovery chỉ tìm ứng viên, không chứng minh danh tính.
+
+**Giới hạn một admin:** đây là mục tiêu trong phạm vi LAN, không thể bảo đảm tuyệt đối khi mạng phân mảnh hoặc discovery bị chặn nếu không có authority chung. Các phân vùng có thể nhận biết hoặc chọn admin khác nhau; cơ chế phối hợp, xác định phạm vi LAN và xử lý xung đột khi hợp nhất còn phải thiết kế.
+
+## 2. Tác nhân, quyền và vòng đời
+
+- **Peer thường:** thiết bị thành viên có thể discovery, xác thực, chat và gửi/nhận file; không tự tạo nhóm hay quản lý thành viên. Chủ thiết bị quyết định việc chia sẻ màn hình.
+- **Admin LAN:** quản lý nhóm cố định, thêm/xóa thành viên, theo dõi trạng thái và yêu cầu xem màn hình các peer. Vai trò không tự cấp quyền capture, đọc file hay xem chat riêng.
+- **Hệ điều hành:** quyết định quyền mạng, file và capture tùy nền tảng; đồng ý trong app không thay thế quyền OS.
+
+**Danh tính:** không dùng MAC làm danh tính bảo mật vì có thể bị giả mạo hoặc thay đổi do randomization. Đề xuất ID ứng dụng gắn với khóa thiết bị và được admin tin cậy; enrollment, xác minh, bảo vệ khóa và thu hồi cần thiết kế, không coi discovery hay MAC là bằng chứng tin cậy.
+
+**Dữ liệu lâu dài và phiên ngắn hạn:** danh sách thành viên, vai trò admin và danh tính thiết bị đã được tin cậy tồn tại qua đóng app, khởi động lại và tắt máy; offline không đồng nghĩa bị xóa. Kết nối, xác thực ID-pass, chấp thuận xem và lịch sử chat là tạm thời: đóng app hoặc restart kết thúc phiên, mất lịch sử và phải discovery, xác thực, chấp thuận lại. Không lưu mật khẩu ID-pass. Không xóa danh sách thành viên hay file đã nhận hoặc được người dùng chọn lưu khi restart.
+
+**Ranh giới đồng ý:** xác thực ID-pass, nhận file và xem màn hình là các quyết định riêng. Xác thực thành công không tự cấp quyền xem. Mỗi peer biết danh tính/ngữ cảnh admin, chọn nguồn và đồng ý cho phiên xem cụ thể; admin cũng chấp thuận xem. Peer có chỉ báo và cách dừng/thu hồi dễ tìm. Rời, ngắt hoặc kết thúc phiên làm dừng quyền và luồng liên quan; bắt đầu lại cần đồng ý mới.
+
+## 3. Use case chi tiết
+
+### UC-01 — Discovery, kết nối và xác thực ID-pass
+
+**Tiền điều kiện:** các peer đang chạy app và có đường LAN phù hợp; người dùng cho phép discovery nếu cần.
+1. Người dùng discovery lại và chọn peer ứng viên; tên và địa chỉ chỉ là gợi ý chưa tin cậy. Nhập địa chỉ có thể dùng để kết nối dự phòng khi discovery không tìm thấy peer, nhưng không thay thế yêu cầu discovery lại sau khi mở app.
+2. Hai bên thực hiện xác thực bằng ID-pass và xác nhận kết nối theo quy trình sẽ thiết kế; không lưu mật khẩu. Mỗi bên thấy danh tính/ngữ cảnh để quyết định chấp thuận hay từ chối.
+3. Chỉ sau khi xác thực và hai bên chấp thuận, phiên mới sẵn sàng cho các yêu cầu nghiệp vụ; quyền xem và nhận file vẫn cần sự đồng ý riêng.
+
+**Ngoại lệ:** không tìm thấy peer, sai ID-pass, từ chối, hết hạn, không tương thích hoặc mất mạng được báo rõ; không tạo phiên đã xác thực. Cách cấp, trao đổi, xác minh và hết hạn ID-pass còn phải quyết định; không ghi bí mật vào lịch sử hay log.
+
+### UC-02 — Gửi và nhận file
+
+1. Hai peer đã xác thực; người gửi chọn file và người nhận. Mỗi người nhận thấy người gửi, tên, kích thước, chọn nhận hoặc từ chối và vị trí lưu.
+2. Chỉ người đã chấp nhận mới nhận dữ liệu; hai bên thấy tiến độ và có thể hủy. Nếu gửi nhiều đích, kết quả của từng đích độc lập.
+3. Chỉ báo hoàn tất sau khi ghi và kiểm tra toàn vẹn thành công; xử lý đường dẫn an toàn, không ghi đè trùng tên âm thầm.
+
+**Ngoại lệ:** từ chối, hủy, mất mạng, thiếu quyền/dung lượng hay lỗi toàn vẹn không báo thành công. Cách xử lý file chưa hoàn tất cần được công bố; không tự xóa file người dùng đã chọn lưu khi đóng/mở lại app, kể cả file chưa hoàn tất được giữ lại. Không hứa tiếp tục truyền từ điểm dở.
+
+### UC-03 — Chat P2P và chat nhóm
+
+Hai peer đã xác thực chọn cuộc trò chuyện riêng và trao đổi trực tiếp khi đường mạng cho phép; admin hoặc nhóm không tự thấy chat riêng. Nếu có chat nhóm, người gửi thấy rõ đích và chỉ thành viên hiện tại được nhận; trạng thái được xác định riêng theo từng người nhận, không suy diễn đã đọc từ đã nhận.
+
+Peer offline, rời hoặc mất mạng được báo theo trạng thái thực tế; không hứa lưu hộ offline hay gửi lại. Nội dung và lịch sử chat chỉ tồn tại trong phiên, mất khi đóng app và không khôi phục khi mở lại.
+
+### UC-04 — Admin và nhóm peer
+
+Mỗi LAN có một nhóm cố định duy nhất và một admin theo mục tiêu ở mục 1. Chỉ admin thêm hoặc xóa thành viên; peer không tự tạo nhóm. Việc thêm cần enrollment, xác minh danh tính và thiết lập tin cậy theo thiết kế còn mở; xác thực và chấp thuận phiên vẫn phải thực hiện theo UC-01. Giao diện admin hiển thị danh sách lâu dài và trạng thái online/offline trong phạm vi quan sát được. Thêm thành viên không tự bật màn hình hay nhận file.
+
+Admin xóa thành viên thì thu hồi tư cách và dừng quyền, phiên và luồng liên quan theo cơ chế thu hồi cần thiết kế; không thể thu hồi dữ liệu đã nhận. Mất kết nối hoặc tắt máy chỉ chuyển trạng thái offline, không xóa thành viên. Không thể xem máy offline. Cách khôi phục, chuyển quyền admin và xử lý tranh chấp chưa chốt.
+
+### UC-05 — Admin xem đồng thời nhiều peer
+
+1. Admin chọn một hoặc nhiều peer đã xác thực và yêu cầu xem, nêu rõ danh tính và ngữ cảnh. Từng peer độc lập từ chối hoặc đồng ý, chọn nguồn và cấp quyền OS; admin cũng chấp thuận xem từng peer.
+2. Chỉ luồng đủ điều kiện mới bắt đầu. Admin thấy các luồng đồng thời, mỗi ô gắn đúng danh tính và trạng thái. Peer thấy chỉ báo chia sẻ và nút dừng dễ tìm.
+3. Peer dừng/thu hồi, rời hoặc mất kết nối thì ngừng capture và phát luồng tương ứng, cập nhật hai đầu; các luồng hợp lệ khác tiếp tục. Admin có thể dừng từng luồng hoặc tất cả. Kết thúc phiên/admin ngắt dừng các luồng liên quan.
+
+Từ chối, hủy chọn nguồn, thiếu quyền OS, nguồn không khả dụng hoặc quá tải phải dừng an toàn và báo lỗi. Dữ liệu đã trên đường có thể đến trễ sau lệnh dừng; không cam kết độ trễ bằng không. Không vượt bảo vệ nội dung của OS, không ghi hình ngầm.
+
+## 4. Trạng thái và xử lý lỗi
+
+| Đối tượng | Trạng thái nghiệp vụ và chuyển tiếp chính |
+| --- | --- |
+| Peer/phiên | Discovery/chưa xác thực → kết nối → xác thực ID-pass và chờ hai bên chấp thuận → đã xác thực; sai, từ chối, hết hạn hoặc lỗi → thất bại; ngắt/đóng app → kết thúc. Mở lại phải discovery và xác thực lại. |
+| Thành viên | Admin thêm qua enrollment và xác minh theo thiết kế → thành viên lâu dài; online/offline là trạng thái riêng, không làm mất tư cách. Chỉ admin xóa/thu hồi; cách phân phối và thực thi thu hồi cần thiết kế. |
+| File theo từng đích | Đề nghị → chờ nhận → truyền → kiểm tra → hoàn tất; từ chối, hủy, lỗi hoặc ngắt không được báo hoàn tất. |
+| Tin nhắn | Đang gửi → đã gửi/đã nhận nếu có bằng chứng; lỗi/chưa gửi/không rõ khi ngắt. Không suy diễn đã đọc. Lịch sử mất khi đóng app. |
+| Xem theo từng peer | Yêu cầu → chờ hai bên đồng ý, chọn nguồn và quyền OS → đang xem → dừng; từ chối, thu hồi, lỗi hay ngắt dẫn tới không phát hoặc dừng. Xem lại cần đồng ý mới. |
+
+Mọi thao tác chờ cần hủy hoặc timeout hữu hạn; thời hạn chưa chốt. Lỗi nêu tác vụ, đối tượng và bước xử lý khả dĩ, không lộ mật khẩu hay bí mật. Các tác vụ đồng thời có kết quả độc lập và không khóa giao diện; giới hạn tài nguyên cần đo và công bố.
+
+## 5. Yêu cầu chức năng và tiêu chí nghiệm thu
+
+Các ca thành công giả định nền tảng, mạng và quyền phù hợp; phạm vi phát hành chưa chốt.
+
+| Mã | Yêu cầu và tiêu chí nghiệm thu |
+| --- | --- |
+| FR-NV-01 | Discovery LAN tìm peer ứng viên chưa xác thực; sau đóng/mở app hoặc restart phải discovery lại, không khôi phục phiên cũ. Danh sách thành viên và danh tính tin cậy vẫn được giữ; nhập địa chỉ là phương án kết nối dự phòng. |
+| FR-NV-02 | Xác thực ID-pass và hai bên chấp thuận trước khi dùng phiên; sai, từ chối hoặc hết hạn không tạo phiên xác thực. Không lưu mật khẩu; xác thực không tự cấp quyền xem. |
+| FR-NV-03 | Mục tiêu một admin và một nhóm cố định duy nhất cho LAN; chỉ admin thêm/xóa thành viên và yêu cầu xem. Peer không tự tạo nhóm; kiểm thử phân mảnh/xung đột, không tuyên bố bảo đảm tuyệt đối khi thiếu authority chung. |
+| FR-NV-04 | File: từng người nhận chọn nhận/từ chối và nơi lưu; kiểm tra toàn vẹn, không ghi đè âm thầm, báo riêng hủy/lỗi. Đóng/mở app không xóa file người dùng chọn lưu. |
+| FR-NV-05 | Chat riêng P2P đúng đối tượng, không tự lộ cho admin; lỗi/ngắt không báo đã nhận. Nếu có chat nhóm, trạng thái theo từng đích không suy diễn. |
+| FR-NV-06 | Phiên và lịch sử chat ngắn hạn: đóng app hoặc restart kết thúc phiên, mất lịch sử và phải discovery, xác thực, chấp thuận lại. Danh sách thành viên, danh tính đã tin cậy và file đã nhận vẫn tồn tại. |
+| FR-NV-07 | Xem độc lập: từng peer và admin đồng ý, nguồn hợp lệ và OS cho phép trước khi phát; một người từ chối không thay người khác quyết định. |
+| FR-NV-08 | Admin xem đồng thời ít nhất hai peer đã đồng ý trong kiểm thử; mỗi ô đúng danh tính/trạng thái, giới hạn thực tế công bố sau đo. Dừng một luồng không tự dừng các luồng hợp lệ khác. |
+| FR-NV-09 | Chỉ xem màn hình; không chuyển đầu vào chuột/bàn phím từ xa hay cấp quyền điều khiển. |
+| FR-NV-10 | Lỗi quyền, mạng, phiên bản và timeout hiển thị trạng thái và bước xử lý khả dĩ; không lộ bí mật, không vượt bảo vệ OS hay ghi hình ngầm. |
+
+## 6. Giới hạn, kiểm thử và quyết định mở
+
+**Giới hạn:** chưa cam kết OS/phiên bản, compositor, codec, FPS, độ trễ, số peer tối đa hay liên thông Android. Âm thanh, ghi hình và điều khiển từ xa không thuộc phạm vi hiện tại. Không hứa hoạt động qua mạng bị cô lập; quyền capture phụ thuộc nền tảng.
+
+**Nghiệm thu tối thiểu:** kiểm thử một admin và ít nhất hai peer; chỉ admin thêm/xóa thành viên, peer không tạo nhóm; tắt máy/restart giữ danh sách và danh tính, admin thấy offline và không xem được máy offline; mở lại discovery và xác thực lại, mất chat nhưng giữ file đã nhận. Kiểm thử ID-pass sai/từ chối, hai bên chấp thuận, file từ chối/trùng tên/hỏng, chat riêng, hai luồng xem, từ chối/thu hồi xem; xác nhận không có điều khiển chuột/bàn phím từ xa; kiểm thử enrollment, thu hồi và xung đột phân mảnh theo thiết kế được thống nhất.
+
+**Câu hỏi cần quyết định:**
+1. Xác định ranh giới LAN, chọn và chuyển admin, xử lý phân mảnh và hợp nhất thế nào? Có authority chung hay chấp nhận không bảo đảm một admin tuyệt đối?
+2. ID và mật khẩu được tạo, cấp, trao đổi an toàn, xác minh và hết hạn thế nào; dùng chung hay riêng từng peer/phiên, ai nhập ở đầu nào, xác nhận hai bên và chống nhầm danh tính ra sao? Thiết kế phải giữ nguyên yêu cầu không lưu mật khẩu và không tự cấp quyền.
+3. Enrollment, xác minh và gắn khóa thiết bị với ID ứng dụng, thiết lập admin tin cậy, lưu trữ/bảo vệ khóa, thay thiết bị, mất khóa và thu hồi thành viên/admin được thực hiện và đồng bộ thế nào?
+4. Admin offline thì quản lý nhóm và chuyển quyền thế nào; trạng thái offline được xác định ra sao, quyền riêng tư danh sách và thực thi thu hồi khi peer offline thế nào?
+5. Chat nhóm, gửi file nhiều đích, xử lý file tạm/trùng tên và khả năng tiếp tục truyền có cần trong từng giai đoạn không? Không thay đổi quy tắc mất lịch sử khi đóng app hoặc giữ file người dùng chọn lưu.
+6. Nền tảng GPUI và capture nào được hỗ trợ; giới hạn luồng, tài nguyên và ngưỡng nghiệm thu sau đo là gì? Có cần liên thông Android và kiểm thử riêng không?
+7. MVP cuối cùng gồm những FR nào và thứ tự phát hành ra sao? Nếu muốn quản lý không cần tương tác, cần làm rõ và thống nhất lại chính sách đồng ý, quyền OS và mô hình tin cậy; không mặc định tự accept hay giám sát ngầm.

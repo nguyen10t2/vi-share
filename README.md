@@ -4,6 +4,12 @@
 
 **Trạng thái:** MVP thử nghiệm, đã truyền file giữa các thiết bị thật. [Tải APK mới nhất](https://github.com/nguyen10t2/vi-share/releases/latest) · [Các bản phát hành](https://github.com/nguyen10t2/vi-share/releases)
 
+## Desktop — yêu cầu dự thảo
+
+[ViShare Desktop](docs-desktop/README.md) là yêu cầu đang thảo luận, **chưa triển khai hoặc cam kết phát hành**: mô hình quán nét/phòng máy trường hướng tới một admin quản lý một nhóm, thêm thành viên có danh tính lâu dài; peer thường chỉ chat và gửi/nhận file, không quản trị, xem hay điều khiển máy khác. Danh sách thành viên và danh tính tin cậy được lưu bền; chat và phiên là tạm thời, mở lại phải discovery, xác thực và chấp thuận lại. MAC không dùng làm xác thực; không bảo đảm một admin duy nhất tuyệt đối khi LAN phân mảnh.
+
+Mỗi cặp xác thực ID-pass và hai bên chấp thuận; mỗi phiên xem cần hai bên đồng ý và quyền OS. Desktop chỉ xem màn hình; điều khiển chuột/bàn phím từ xa nằm ngoài phạm vi hiện tại. Cần quyết định với bên quản lý liệu có chế độ consent hợp lệ cho máy không người ngồi hay không; hiện không mặc định tự chấp thuận hoặc giám sát ngầm.
+
 ## Tốc độ thực nghiệm
 
 Một lượt đo nội bộ ghi nhận thông lượng payload khoảng **205 Mbps** khi truyền tệp 209,7 MB trong 8,2 giây giữa OPPO PLD110 (group owner) và vivo V2361A qua nhóm Wi-Fi Direct ở 5765 MHz. Hash BLAKE3 của tệp nhận khớp. Tốc độ được tính theo byte tệp và thời gian ghi nhận: `209,7 × 8 / 8,2 ≈ 204,6 Mbps`; 1 MB/s = 8 Mbps.

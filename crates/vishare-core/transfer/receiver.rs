@@ -10,7 +10,7 @@ enum Answer {
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct Receiver {
-    outcomes: Mutex<mpsc::Receiver<Result<Completed, TransferError>>>,
+    outcomes: Mutex<mpsc::Receiver<(u64, Result<Completed, TransferError>)>>,
     requests: Mutex<mpsc::Receiver<IncomingFile>>,
     answers: Arc<StdMutex<HashMap<u64, oneshot::Sender<Answer>>>>,
     control_task: JoinHandle<()>,
@@ -97,9 +97,10 @@ impl Receiver {
                     let answers = Arc::clone(&answers);
                     let progress = progress.clone();
                     tokio::spawn(async move {
+                        let file_id = incoming.file_id;
                         let result =
                             resolve(control, streams, incoming, answer_rx, answers, progress).await;
-                        let _ = out.send(result).await;
+                        let _ = out.send((file_id, result)).await;
                     });
                 }
             })
@@ -117,20 +118,39 @@ impl Receiver {
 
     /// Không chặn: lấy 1 yêu cầu nếu có — cho UI poll qua `snapshot()`.
     pub fn try_next_request(&self) -> Option<IncomingFile> {
-        self.requests.try_lock().ok()?.try_recv().ok()
+        let mut requests = self.requests.try_lock().ok()?;
+        while let Ok(request) = requests.try_recv() {
+            if self.answers.lock().unwrap().contains_key(&request.file_id) {
+                return Some(request);
+            }
+        }
+        None
     }
 
     /// Không chặn: lấy 1 kết quả transfer nếu có — cho UI poll qua `snapshot()`.
     pub fn try_next_result(&self) -> Option<Result<Completed, TransferError>> {
-        self.outcomes.try_lock().ok()?.try_recv().ok()
+        self.outcomes
+            .try_lock()
+            .ok()?
+            .try_recv()
+            .ok()
+            .map(|(_, result)| result)
     }
 
     /// Chỉ dành cho luồng hỏi người dùng: chờ tối đa `timeout` một `TransferRequest`.
     pub async fn next_request(&self, timeout: Duration) -> Option<IncomingFile> {
-        tokio::time::timeout(timeout, self.requests.lock().await.recv())
-            .await
-            .ok()
-            .flatten()
+        tokio::time::timeout(timeout, async {
+            let mut requests = self.requests.lock().await;
+            while let Some(request) = requests.recv().await {
+                if self.answers.lock().unwrap().contains_key(&request.file_id) {
+                    return Some(request);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Người dùng đồng ý nhận vào `target` (đường dẫn hoặc FD Android).
@@ -141,8 +161,9 @@ impl Receiver {
             .unwrap()
             .remove(&file_id)
             .ok_or(TransferError::Closed)?;
-        let _ = sender.send(Answer::Accept(target));
-        Ok(())
+        sender
+            .send(Answer::Accept(target))
+            .map_err(|_| TransferError::Closed)
     }
 
     pub fn reject(&self, file_id: u64, reason: RejectReason) -> Result<(), TransferError> {
@@ -152,12 +173,21 @@ impl Receiver {
             .unwrap()
             .remove(&file_id)
             .ok_or(TransferError::Closed)?;
-        let _ = sender.send(Answer::Reject(reason));
-        Ok(())
+        sender
+            .send(Answer::Reject(reason))
+            .map_err(|_| TransferError::Closed)
     }
 
     /// Kết quả đã hoàn tất của một transfer (ok hoặc lỗi) — chờ tối đa `timeout`.
     pub async fn next(&self, timeout: Duration) -> Option<Result<Completed, TransferError>> {
+        self.next_with_id(timeout).await.map(|(_, result)| result)
+    }
+
+    /// Like `next`, but also identifies transfers that fail.
+    pub async fn next_with_id(
+        &self,
+        timeout: Duration,
+    ) -> Option<(u64, Result<Completed, TransferError>)> {
         tokio::time::timeout(timeout, self.outcomes.lock().await.recv())
             .await
             .ok()
@@ -223,18 +253,24 @@ async fn receive_after_accept(
     let (stream_tx, stream_rx) = mpsc::channel(1);
     streams.lock().unwrap().insert(file_id, stream_tx);
 
-    control.send(&Msg::TransferAccept { file_id }).await?;
+    let result = async {
+        control.send(&Msg::TransferAccept { file_id }).await?;
 
-    let result = receive_one(
-        Arc::clone(&control),
-        incoming,
-        meta_rx,
-        stream_rx,
-        cancel,
-        target,
-        progress,
-    )
+        receive_one(
+            Arc::clone(&control),
+            incoming,
+            meta_rx,
+            stream_rx,
+            cancel,
+            target,
+            progress,
+        )
+        .await
+    }
     .await;
+    if result.is_err() {
+        let _ = control.send(&Msg::TransferCancel { file_id }).await;
+    }
     streams.lock().unwrap().remove(&file_id);
     control.unregister(file_id);
     result
@@ -278,6 +314,15 @@ async fn receive_one(
         .map_err(|_| TransferError::Timeout(RESPONSE_TIMEOUT))?
         .ok_or(TransferError::Closed)?;
 
+    type Finalizer = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+    let (target, finalize): (Target, Option<Finalizer>) = match target {
+        Target::Finalize(fd, finalize) => (Target::Fd(fd), Some(finalize)),
+        Target::FinalizeCancellable(fd, finalize) => {
+            let cancel = Arc::clone(&cancel);
+            (Target::Fd(fd), Some(Box::new(move || finalize(cancel))))
+        }
+        other => (other, None),
+    };
     let mut file = tokio::fs::File::from_std(open_target(target)?);
     progress.begin(&incoming.filename, incoming.size);
     let mut hasher = blake3::Hasher::new();
@@ -335,6 +380,15 @@ async fn receive_one(
     if peer_digest != actual {
         return Err(TransferError::DigestMismatch);
     }
+    drop(file);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TransferError::Cancelled);
+    }
+    if let Some(finalize) = finalize {
+        tokio::task::spawn_blocking(finalize)
+            .await
+            .map_err(|err| TransferError::Quinn(err.to_string()))??;
+    }
     control.send(&Msg::TransferDone { file_id }).await?;
 
     Ok(Completed {
@@ -353,6 +407,7 @@ fn open_target(target: Target) -> Result<File, TransferError> {
             .write(true)
             .truncate(true)
             .open(path)?),
+        Target::Finalize(..) | Target::FinalizeCancellable(..) => unreachable!(),
         Target::Fd(fd) => {
             let file = File::from(fd);
             // FD "rw" của SAF không tự truncate → cắt về 0, phần dư cũ sẽ làm lệch BLAKE3.
