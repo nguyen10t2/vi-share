@@ -8,6 +8,10 @@
 
 [ViShare Desktop](docs-desktop/README.md) là yêu cầu đang thảo luận, **chưa triển khai hoặc cam kết phát hành**: mô hình quán nét/phòng máy trường hướng tới một admin quản lý một nhóm, thêm thành viên có danh tính lâu dài; peer thường chỉ chat và gửi/nhận file, không quản trị, xem hay điều khiển máy khác. Danh sách thành viên và danh tính tin cậy được lưu bền; chat và phiên là tạm thời, mở lại phải discovery, xác thực và chấp thuận lại. MAC không dùng làm xác thực; không bảo đảm một admin duy nhất tuyệt đối khi LAN phân mảnh.
 
+Desktop hướng tới Linux và Windows, chỉ liên lạc trong LAN; admin do người triển khai cấu hình thủ công. Hiện chỉ có một máy Linux để kiểm thử; Windows và kiểm thử nhiều máy chưa được xác minh.
+
+**MVP 1 desktop:** hai peer tìm thấy nhau qua discovery, chọn kết nối, chat realtime và gửi/nhận nhiều file, kể cả đồng thời hai chiều, với thanh tiến độ. Admin, quản lý thành viên và xem màn hình thuộc MVP sau, không chặn MVP 1.
+
 Mỗi cặp xác thực ID-pass và hai bên chấp thuận; mỗi phiên xem cần hai bên đồng ý và quyền OS. Desktop chỉ xem màn hình; điều khiển chuột/bàn phím từ xa nằm ngoài phạm vi hiện tại. Cần quyết định với bên quản lý liệu có chế độ consent hợp lệ cho máy không người ngồi hay không; hiện không mặc định tự chấp thuận hoặc giám sát ngầm.
 
 ## Tốc độ thực nghiệm

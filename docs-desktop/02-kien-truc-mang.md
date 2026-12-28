@@ -1,6 +1,6 @@
 # Kiến trúc mạng ViShare Desktop
 
-**Trạng thái:** khảo sát hiện trạng và đề xuất thảo luận, ngày 24/12/2026; không phải đặc tả đã triển khai hoặc cam kết phát hành. Theo [README desktop](README.md), nhiều thành viên, admin xem nhiều màn hình có đồng ý, file và chat P2P thuộc yêu cầu gốc; phân kỳ và phạm vi MVP chưa được duyệt. Liên thông Android chưa cam kết. Trong tài liệu: **Fact** là điều thấy trong repository; **Đề xuất** là thiết kế cần triển khai và kiểm chứng; **Chưa quyết định** không phải hợp đồng giao thức.
+**Trạng thái:** khảo sát hiện trạng và đề xuất thảo luận; không phải đặc tả đã triển khai hoặc cam kết phát hành. [README desktop](README.md) xác định MVP 1 gồm hai peer, discovery, kết nối chủ động, chat và truyền nhiều file hai chiều; admin, membership, nhiều peer và xem màn hình thuộc MVP sau. Liên thông Android chưa cam kết. Trong tài liệu: **Fact** là điều thấy trong repository; **Đề xuất** là thiết kế cần triển khai và kiểm chứng; **Chưa quyết định** không phải hợp đồng giao thức.
 
 ## 1. Hiện trạng có căn cứ
 
@@ -40,7 +40,7 @@ Khi mDNS bị chặn hoặc không tìm thấy, cho nhập IP và cổng hoặc 
 
 **Mô hình đề xuất, chưa triển khai:** mỗi nhóm phòng máy có một admin quản lý danh sách thành viên; peer thường không tạo nhóm và chỉ dùng chat/file P2P, không được giám sát, xem hay điều khiển peer khác. Admin có thể yêu cầu giám sát/xem nhiều máy; chỉ thực hiện sau khi xác thực, kiểm tra quyền và được peer liên quan đồng ý trước từng yêu cầu. Điều khiển từ xa ngoài phạm vi; không có kênh lệnh chuột/phím hay quyền điều khiển. Peer có thể dừng chia sẻ bất kỳ lúc nào; thu hồi đồng ý, ngắt phiên hoặc mất kết nối dừng xem. UI thể hiện bên đang xem và cho phép dừng.
 
-**Giới hạn một admin:** một admin là chính sách của từng nhóm, không phải bảo đảm tuyệt đối nhờ discovery hay bầu chọn ngang hàng. Khi mạng phân mảnh hoặc mất phối hợp có thể xảy ra xung đột; cần chọn giữa bên phối hợp đáng tin cấp quyền độc quyền với fail closed khi không kiểm chứng được, hoặc chấp nhận xung đột và quy định phát hiện, dừng/giải quyết khi mạng hợp nhất. Không nhầm một admin mỗi nhóm với một admin cho toàn LAN.
+**Một admin cấu hình thủ công:** người triển khai cấu hình một admin cho nhóm; không có bầu chọn tự động. Khi phát hiện nhiều admin cùng nhóm, app báo lỗi và dừng thao tác quản trị đến khi được xử lý thủ công. Discovery không bảo đảm phát hiện xung đột, nhất là khi mạng phân mảnh; các phân vùng không có đường LAN đến nhau không liên lạc qua app, không dùng Internet hay relay để nối lại. Cách bảo vệ cấu hình và nhận diện xung đột còn cần thiết kế.
 
 **Đăng ký và tin cậy đề xuất:**
 
@@ -51,7 +51,7 @@ Khi mDNS bị chặn hoặc không tìm thấy, cho nhập IP và cổng hoặc 
 
 **Vòng đời:** discovery lại sau restart; nếu không tìm thấy, nhập IP/cổng là fallback để tìm địa chỉ; đối chiếu khóa đã lưu để nhận diện máy đã biết và xác thực lại, không tự tin ứng viên mới hay khóa thay đổi. Mất mạng/restart kết thúc tác vụ và quyền phiên, không tự tái sử dụng consent hoặc tự resume; yêu cầu xem mới phải được đồng ý lại. Chat/file cần xác thực hai đầu, thương lượng capability và chấp thuận theo chính sách phiên; nhận file cần quyết định riêng. UI gửi command có ID phiên/tác vụ; coordinator dùng event/snapshot có thứ tự hoặc thế hệ, giới hạn hàng đợi và dọn tác vụ khi đóng.
 
-**Server và trạng thái online:** không có server tập trung là lựa chọn kiến trúc P2P, khác với một máy đang offline; admin cũng là máy thành viên có thể online hoặc offline, không mặc nhiên là server luôn chạy. Có server/bên phối hợp tùy chọn hay không là quyết định mở, kể cả nơi lưu và phân phối membership/thu hồi. Khi admin offline, các máy vẫn có thể discovery và nhận diện danh tính đã lưu; hoạt động quản trị trực tiếp và yêu cầu giám sát từ admin đó không thực hiện được. Chat/file giữa peer có tiếp tục kết nối trực tiếp bằng trust đã lưu hay phải đợi admin/server xác nhận membership và thu hồi **chưa chốt**, không hứa hoạt động offline; peer cũng có thể offline hoặc mạng chặn kết nối. Cần quyết định độ mới của chính sách, xử lý thu hồi và fail closed trước khi triển khai.
+**Server và trạng thái online:** kiến trúc P2P chỉ dùng LAN; admin không mặc nhiên là server luôn chạy. Nơi lưu và phân phối membership/thu hồi còn cần thiết kế, không dùng Internet hay relay. Khi admin offline, các máy vẫn có thể discovery và nhận diện danh tính đã lưu; hoạt động quản trị trực tiếp và yêu cầu xem từ admin đó không thực hiện được. Chat/file giữa peer có tiếp tục bằng trust đã lưu hay phải đợi admin xác nhận membership và thu hồi **chưa chốt**, không hứa hoạt động offline. Cần quyết định độ mới của chính sách và xử lý thu hồi trước khi triển khai.
 
 ## 5. Chat và file
 
@@ -93,7 +93,7 @@ Trước liên thông cần thỏa thuận bootstrap/version, ALPN, framing, xá
 | Admin/đa peer/chat | Kiểm thử nhiều peer, consent xem và thu hồi, phân mảnh và mất phối hợp, cô lập state, backpressure, ACK, restart giữ membership, mất lịch sử/consent và discovery lại; admin offline, thu hồi và đổi máy. |
 | Android | NSD/quyền, Wi-Fi Direct so với LAN, các API/target và thiết bị thật, consent và tương thích wire; không mặc định hỗ trợ. |
 
-Chưa quyết định nền tảng và phiên bản OS, service type, cơ chế lưu trust và sao lưu/khôi phục admin, chính sách server/admin offline, giới hạn cụ thể, schema và lịch phát hành. Đo và test theo tổ hợp môi trường thực tế trước khi đặt tiêu chí hoặc công bố hỗ trợ.
+Linux và Windows là nền tảng mục tiêu; phiên bản OS, service type, cơ chế lưu trust và sao lưu/khôi phục admin, chính sách admin offline, giới hạn cụ thể, schema và lịch phát hành chưa chốt. Hiện chỉ có một máy Linux; loopback không thay thế kiểm thử LAN nhiều máy hoặc Windows. Đo và test theo tổ hợp môi trường thực tế trước khi công bố hỗ trợ.
 
 ## 10. Nguồn chính thống
 

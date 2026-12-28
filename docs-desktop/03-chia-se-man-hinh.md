@@ -1,6 +1,6 @@
 # Chia sẻ màn hình trong LAN
 
-**Trạng thái:** yêu cầu ngắn hạn và đề xuất để khảo sát, chưa triển khai, chưa cam kết phát hành, khả thi trên nền tảng hay hiệu năng. Mô hình phòng máy gồm một nhóm và một admin quản lý danh sách thành viên lâu dài; admin có thể xem đồng thời các máy thành viên online đã xác thực và đồng ý, mỗi cặp là một phiên độc lập. Peer thường không xem hay điều khiển máy khác. Không suy ra core hiện có đã hỗ trợ nhiều phiên.
+**Trạng thái:** yêu cầu cho MVP sau, không thuộc MVP 1 hai peer; chưa triển khai, chưa cam kết phát hành, khả thi trên nền tảng hay hiệu năng. Mô hình phòng máy gồm một nhóm và một admin quản lý danh sách thành viên lâu dài; admin có thể xem đồng thời các máy thành viên online đã xác thực và đồng ý, mỗi cặp là một phiên độc lập. Peer thường không xem hay điều khiển máy khác. Không suy ra core hiện có đã hỗ trợ nhiều phiên.
 
 ## 1. Phạm vi
 
@@ -14,7 +14,7 @@
 
 ## 2. Danh tính, xác thực và đồng ý
 
-- Vai trò admin được cấp, giới hạn và thu hồi bởi cơ chế quản trị được ủy quyền; kiểm tra phạm vi và hiệu lực khi yêu cầu và trước khi bắt đầu. Chưa quyết định cách cấp/lưu quyền. Phát hiện LAN, tên và IP không chứng minh danh tính.
+- Admin do người triển khai cấu hình thủ công; kiểm tra phạm vi và hiệu lực quyền khi yêu cầu và trước khi bắt đầu. Cách bảo vệ, lưu và thay cấu hình còn cần thiết kế. Phát hiện LAN, tên và IP không chứng minh danh tính.
 - Mỗi cặp admin–peer xác thực bằng **ID/pass theo từng cặp**, không dùng một lần xác thực cho mọi peer; việc dùng thông tin riêng hay chung cho từng peer/phiên chưa quyết định. Hai bên xác nhận danh tính và **cùng nhấn accept** cho từng cặp; từ chối, đóng hộp thoại hoặc hết hạn không phải accept. ID/pass là thông tin xác thực phiên/ghép cặp, không phải thông tin đăng nhập OS; không ghi log hoặc hiển thị công khai pass. Thiết kế cụ thể về cấp, hạn, bảo vệ pass, chống thử sai/phát lại, xác minh danh tính và kênh bảo mật cần được rà soát trước triển khai; không coi hành vi tự xác nhận hiện tại là đáp ứng.
 - Sau xác thực, mỗi lời mời xem nêu danh tính admin đã xác thực, mục đích do admin cung cấp, nguồn do peer chọn, phạm vi chỉ xem và cách dừng. Admin chủ động accept phiên và peer accept riêng từng yêu cầu, từng phiên. Không phát hình trước khi cả hai đồng ý, quyền hợp lệ và OS cho phép.
 - Đồng ý trong app và quyền/chọn nguồn của OS là hai lớp độc lập; không lớp nào thay thế lớp kia. Chỉ xin quyền OS sau hành động có chủ đích, không dùng quyền cũ hay portal restore token để bỏ qua đồng ý mới.
@@ -29,12 +29,11 @@
 
 Mỗi cặp có trạng thái riêng: chưa yêu cầu → chờ hai bên accept → chờ chọn nguồn/quyền OS → thiết lập → đang xem. Hủy, hết hạn, lỗi hay dừng dẫn tới kết thúc. Thông điệp gắn danh tính hai đầu và phiên; kiểm tra tính mới, thứ tự và hạn. Dừng/thu hồi thắng phản hồi đến muộn; thao tác dừng lặp lại an toàn. Chi tiết đồng bộ, timeout và chống phát lại cần thiết kế và kiểm thử.
 
-## 4. Khả thi nền tảng — hướng khảo sát, không phải cam kết hỗ trợ
+## 4. Khả thi nền tảng — Linux và Windows là mục tiêu, chưa xác minh
 
 | Môi trường | Capture: giới hạn cần kiểm chứng |
 | --- | --- |
 | Windows | Windows.Graphics.Capture và picker là hướng capture; kiểm tra phiên bản, `IsSupported`, chọn nguồn và chỉ báo [1][2]. |
-| macOS | Khảo sát ScreenCaptureKit và picker theo phiên bản, quyền Screen Recording [3][4]. Kiểm tra quyền, phiên bản, sandbox và chính sách thực tế. |
 | Linux Wayland | Khảo sát portal **ScreenCast** + PipeWire, phụ thuộc compositor/backend, nguồn được quảng bá và quyền người dùng [5]. Không dùng persistence/restore để bỏ qua đồng ý mới. |
 | Linux X11 và môi trường khác | Chưa chọn adapter; mô hình quyền khác Wayland, không suy ra picker hay bảo vệ tương đương. Chỉ khảo sát khi đáp ứng đồng ý, chỉ báo, thu hồi và quyền OS; nếu không thì báo không khả dụng, không dùng đường vòng. |
 
@@ -64,8 +63,6 @@ Cần chốt quản trị admin, cấp và bảo vệ ID/pass theo cặp, vòng 
 
 - [1] Microsoft, Screen capture: https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture
 - [2] Microsoft, GraphicsCapturePicker: https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturepicker
-- [3] Apple, ScreenCaptureKit: https://developer.apple.com/documentation/screencapturekit
-- [4] Apple, ví dụ capture: https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos
 - [5] XDG Desktop Portal, ScreenCast: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html
 
 Nguồn mô tả API và giới hạn nền tảng, không xác nhận ViShare đã tích hợp hoặc đạt hiệu năng nào.
