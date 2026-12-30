@@ -12,9 +12,17 @@ pub use error::TransferError;
 pub use progress::TransferProgress;
 pub use receiver::Receiver;
 
+/// Maximum concurrent receives and maximum additional waiting receive requests.
+pub const TRANSFER_LIMIT: usize = 5;
+
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
+pub use std::os::fd::OwnedFd as TransferFile;
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, RawFd};
+#[cfg(windows)]
+pub use std::os::windows::io::OwnedHandle as TransferFile;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -22,14 +30,16 @@ use std::time::Duration;
 
 use quinn::{Connection, RecvStream, SendStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::protocol::{self, Msg, RejectReason};
 
 pub const DATA_CHUNK: usize = 256 * 1024;
+pub const MAX_CHAT_BYTES: usize = 4096;
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const COMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const QUEUED_DECISION_TIMEOUT: Duration = Duration::from_secs(120);
 // Older peers still wait only 30 seconds for finalization.
 const FINALIZATION_TIMEOUT: Duration = Duration::from_secs(600);
 const FILE_ID_LEN: usize = 8;
@@ -52,13 +62,16 @@ pub struct IncomingFile {
 /// Nơi ghi file nhận được: đường dẫn hoặc FD bàn giao từ Android (SAF).
 pub enum Target {
     Path(PathBuf),
-    /// OwnedFd bàn giao từ Kotlin (`detachFd`) — tự đóng ở mọi nhánh lỗi, kể cả khi chưa mở File.
-    Fd(OwnedFd),
+    /// Owned file descriptor/handle; closed on every error path.
+    Fd(TransferFile),
     /// Finalize verified data before acknowledging the transfer.
-    Finalize(OwnedFd, Box<dyn FnOnce() -> std::io::Result<()> + Send>),
+    Finalize(
+        TransferFile,
+        Box<dyn FnOnce() -> std::io::Result<()> + Send>,
+    ),
     /// The callback must check cancellation before publishing its destination.
     FinalizeCancellable(
-        OwnedFd,
+        TransferFile,
         Box<dyn FnOnce(Arc<AtomicBool>) -> std::io::Result<()> + Send>,
     ),
 }
@@ -88,13 +101,18 @@ pub enum Decision {
 pub struct Control {
     send: Mutex<SendStream>,
     incoming: Mutex<mpsc::Receiver<Msg>>,
+    chat: Mutex<mpsc::Receiver<String>>,
     pending: Arc<StdMutex<HashMap<u64, mpsc::Sender<Msg>>>>,
     cancels: Arc<StdMutex<HashMap<u64, Arc<AtomicBool>>>>,
+    sending: AtomicBool,
+    receive_slots: Arc<Semaphore>,
+    receive_admission: Arc<Semaphore>,
 }
 
 impl Control {
-    pub fn spawn(send: SendStream, recv: RecvStream) -> Arc<Self> {
+    pub fn spawn(send: SendStream, recv: RecvStream, connection: Connection) -> Arc<Self> {
         let (incoming_tx, incoming_rx) = mpsc::channel(32);
+        let (chat_tx, chat_rx) = mpsc::channel(32);
         let pending: Arc<StdMutex<HashMap<u64, mpsc::Sender<Msg>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
         let cancels: Arc<StdMutex<HashMap<u64, Arc<AtomicBool>>>> =
@@ -105,6 +123,15 @@ impl Control {
         tokio::spawn(async move {
             let mut recv = recv;
             while let Ok(msg) = protocol::read_message(&mut recv).await {
+                if let Msg::ChatMessage { text } = msg {
+                    if text.trim().is_empty() || text.len() > MAX_CHAT_BYTES {
+                        connection.close(0u32.into(), b"invalid chat");
+                        break;
+                    }
+                    // Chat is best-effort: a slow or absent consumer must not tear down transfers.
+                    let _ = chat_tx.try_send(text);
+                    continue;
+                }
                 if let Msg::TransferCancel { file_id } = &msg {
                     if let Some(flag) = reader_cancels.lock().unwrap().get(file_id) {
                         flag.store(true, Ordering::Relaxed);
@@ -112,6 +139,8 @@ impl Control {
                     let sender = reader_pending.lock().unwrap().get(file_id).cloned();
                     if let Some(sender) = sender {
                         let _ = sender.try_send(msg);
+                    } else if incoming_tx.send(msg).await.is_err() {
+                        break;
                     }
                     continue;
                 }
@@ -131,8 +160,12 @@ impl Control {
         Arc::new(Self {
             send: Mutex::new(send),
             incoming: Mutex::new(incoming_rx),
+            chat: Mutex::new(chat_rx),
             pending,
             cancels,
+            sending: AtomicBool::new(false),
+            receive_slots: Arc::new(Semaphore::new(TRANSFER_LIMIT)),
+            receive_admission: Arc::new(Semaphore::new(TRANSFER_LIMIT * 2)),
         })
     }
 
@@ -146,12 +179,36 @@ impl Control {
         self.incoming.lock().await.recv().await
     }
 
+    pub async fn send_chat(&self, text: &str) -> Result<(), TransferError> {
+        if text.trim().is_empty() || text.len() > MAX_CHAT_BYTES {
+            return Err(TransferError::InvalidChat);
+        }
+        self.send(&Msg::ChatMessage {
+            text: text.to_owned(),
+        })
+        .await
+    }
+
+    pub async fn next_chat(&self) -> Option<String> {
+        self.chat.lock().await.recv().await
+    }
+
+    pub async fn drain_chat(&self) -> Vec<String> {
+        let mut chat = self.chat.lock().await;
+        let mut messages = Vec::new();
+        while let Ok(message) = chat.try_recv() {
+            messages.push(message);
+        }
+        messages
+    }
+
     fn register(&self, file_id: u64) -> mpsc::Receiver<Msg> {
         let (tx, rx) = mpsc::channel(8);
         self.pending.lock().unwrap().insert(file_id, tx);
         rx
     }
 
+    #[cfg(test)]
     fn register_cancel(&self, file_id: u64) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         self.cancels
@@ -159,6 +216,18 @@ impl Control {
             .unwrap()
             .insert(file_id, Arc::clone(&flag));
         flag
+    }
+
+    fn try_register_cancel(&self, file_id: u64) -> Option<Arc<AtomicBool>> {
+        use std::collections::hash_map::Entry;
+        match self.cancels.lock().unwrap().entry(file_id) {
+            Entry::Vacant(entry) => {
+                let flag = Arc::new(AtomicBool::new(false));
+                entry.insert(Arc::clone(&flag));
+                Some(flag)
+            }
+            Entry::Occupied(_) => None,
+        }
     }
 
     fn unregister(&self, file_id: u64) {
@@ -174,6 +243,24 @@ pub struct Sender {
     progress: TransferProgress,
 }
 
+struct SendSlot {
+    control: Arc<Control>,
+    connection: Connection,
+    file_id: u64,
+    finished: bool,
+}
+
+impl Drop for SendSlot {
+    fn drop(&mut self) {
+        self.control.unregister(self.file_id);
+        self.control.sending.store(false, Ordering::Release);
+        if !self.finished {
+            // A dropped future may have interrupted a control frame.
+            self.connection.close(0u32.into(), b"send task interrupted");
+        }
+    }
+}
+
 impl Sender {
     pub fn new(connection: Connection, control: Arc<Control>) -> Self {
         Self {
@@ -185,6 +272,10 @@ impl Sender {
 
     pub fn progress(&self) -> TransferProgress {
         self.progress.clone()
+    }
+
+    pub async fn drain_chat(&self) -> Vec<String> {
+        self.control.drain_chat().await
     }
 
     /// Dùng chung bộ đếm với Receiver để FFI có 1 nguồn progress duy nhất.
@@ -204,13 +295,12 @@ impl Sender {
             .ok_or_else(|| TransferError::InvalidFilename(path.display().to_string()))?
             .to_owned();
         let file = File::open(path)?;
-        let result = self.send_file_stream(file_id, filename, file).await;
-        self.control.unregister(file_id);
-        result
+        self.send_one(file_id, filename, file).await
     }
 
     /// Gửi nội dung của FD bàn giao từ Android (Kotlin đã `detachFd`).
     /// `filename` là tên hiển thị (đã được validate), không lấy từ FD.
+    #[cfg(unix)]
     pub async fn send_file_fd(
         &self,
         file_id: u64,
@@ -219,9 +309,7 @@ impl Sender {
     ) -> Result<Completed, TransferError> {
         // SAFETY: quyền sở hữu FD chuyển sang Rust; File drop = đóng FD đúng 1 lần.
         let file = unsafe { File::from_raw_fd(fd) };
-        let result = self.send_file_stream(file_id, filename.into(), file).await;
-        self.control.unregister(file_id);
-        result
+        self.send_one(file_id, filename.into(), file).await
     }
 
     /// Hủy transfer đang chạy; bên nhận dừng ghi ngay chunk kế tiếp.
@@ -233,6 +321,35 @@ impl Sender {
             let _ = sender.try_send(Msg::TransferCancel { file_id });
         }
         self.control.send(&Msg::TransferCancel { file_id }).await
+    }
+
+    async fn send_one(
+        &self,
+        file_id: u64,
+        filename: String,
+        file: File,
+    ) -> Result<Completed, TransferError> {
+        if self
+            .control
+            .sending
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err(TransferError::Busy);
+        }
+        let Some(cancel) = self.control.try_register_cancel(file_id) else {
+            self.control.sending.store(false, Ordering::Release);
+            return Err(TransferError::Duplicate);
+        };
+        let mut slot = SendSlot {
+            control: Arc::clone(&self.control),
+            connection: self.connection.clone(),
+            file_id,
+            finished: false,
+        };
+        let result = self.send_file_stream(file_id, filename, file, cancel).await;
+        slot.finished = true;
+        result
     }
 
     async fn cancel_with_deadline(&self, file_id: u64, deadline: Duration) {
@@ -251,6 +368,7 @@ impl Sender {
         file_id: u64,
         filename: String,
         file: File,
+        cancel: Arc<AtomicBool>,
     ) -> Result<Completed, TransferError> {
         if !protocol::is_safe_filename(&filename) {
             return Err(TransferError::InvalidFilename(filename));
@@ -262,8 +380,6 @@ impl Sender {
         let mut file = tokio::fs::File::from_std(file);
 
         let mut responses = self.control.register(file_id);
-        let cancel = self.control.register_cancel(file_id);
-
         self.control
             .send(&Msg::TransferRequest {
                 file_id,
@@ -272,18 +388,7 @@ impl Sender {
             })
             .await?;
 
-        let decision = tokio::time::timeout(RESPONSE_TIMEOUT, responses.recv())
-            .await
-            .map_err(|_| TransferError::Timeout(RESPONSE_TIMEOUT))?
-            .ok_or(TransferError::Closed)?;
-        match decision {
-            Msg::TransferAccept { .. } => {}
-            Msg::TransferReject { reason, .. } => return Err(TransferError::Rejected(reason)),
-            Msg::TransferCancel { .. } => return Err(TransferError::Cancelled),
-            other => {
-                return Err(TransferError::UnexpectedMessage(format!("{other:?}")));
-            }
-        }
+        wait_for_decision(&mut responses).await?;
 
         self.control
             .send(&Msg::FileMetadata {
@@ -354,6 +459,30 @@ impl Sender {
             size,
             blake3: actual,
         })
+    }
+}
+
+async fn wait_for_decision(responses: &mut mpsc::Receiver<Msg>) -> Result<(), TransferError> {
+    let deadline = tokio::time::Instant::now() + QUEUED_DECISION_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(TransferError::Timeout(QUEUED_DECISION_TIMEOUT));
+        }
+        match tokio::time::timeout(remaining.min(RESPONSE_TIMEOUT), responses.recv()).await {
+            Ok(Some(decision)) => match decision {
+                Msg::TransferQueued { .. } => continue,
+                Msg::TransferAccept { .. } => return Ok(()),
+                Msg::TransferReject { reason, .. } => return Err(TransferError::Rejected(reason)),
+                Msg::TransferCancel { .. } => return Err(TransferError::Cancelled),
+                other => return Err(TransferError::UnexpectedMessage(format!("{other:?}"))),
+            },
+            Ok(None) => return Err(TransferError::Closed),
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                return Err(TransferError::Timeout(QUEUED_DECISION_TIMEOUT));
+            }
+            Err(_) => return Err(TransferError::Timeout(RESPONSE_TIMEOUT)),
+        }
     }
 }
 

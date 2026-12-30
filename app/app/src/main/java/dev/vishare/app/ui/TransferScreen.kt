@@ -153,6 +153,10 @@ fun TransferScreen(
                             actions,
                             onSend = { filePicker.launch(arrayOf("*/*")) })
                     }
+                    if (state.phase == Phase.Connected) {
+                        Spacer(Modifier.height(20.dp))
+                        ChatSection(state.chatMessages, state.peerName, strings)
+                    }
                     Spacer(Modifier.height(24.dp))
                     FeedSection(state, strings)
                     Spacer(Modifier.height(120.dp)) // chừa chỗ cho đảo nổi
@@ -202,6 +206,7 @@ private fun ProblemCard(problem: Problem, strings: Strings, onDismiss: () -> Uni
         ProblemKind.PeerUnreachable -> strings.problemPeerUnreachable
         ProblemKind.PeerDisconnected -> strings.problemPeerDisconnected
         ProblemKind.TransferFailed -> strings.problemTransferFailed
+        ProblemKind.SendBusy -> strings.problemSendBusy
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -395,6 +400,27 @@ private fun SasChip(sas: String, strings: Strings) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+// ── Chat nhận được trong phiên ─────────────────────────────────────────────
+
+@Composable
+private fun ChatSection(messages: List<String>, peerName: String?, strings: Strings) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(strings.chatTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (messages.isEmpty()) {
+            Text(strings.chatEmpty, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            messages.forEach { message ->
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(peerName ?: "ViShare", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(message, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
     }
 }
 

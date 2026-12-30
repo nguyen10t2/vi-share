@@ -8,7 +8,7 @@
 //! foreign trait `SessionListener` — đủ cho MVP; thêm listener khi cần progress real-time.
 
 use std::net::IpAddr;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -46,6 +46,20 @@ pub struct ProgressInfo {
     pub sending: bool,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ReceiveProgressInfo {
+    pub file_id: u64,
+    pub sent: u64,
+    pub total: u64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ReceiveErrorInfo {
+    pub file_id: u64,
+    pub message: String,
+}
+
 /// Thông tin mạng P2P trong lời mời — Kotlin dùng để join group, không tự parse QR.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct InviteNetwork {
@@ -80,6 +94,8 @@ pub struct SessionState {
     pub phase: SessionPhaseFfi,
     pub sas: String,
     pub progress: Option<ProgressInfo>,
+    pub receive_progress: Vec<ReceiveProgressInfo>,
+    pub receive_errors: Vec<ReceiveErrorInfo>,
     pub incoming: Option<IncomingInfo>,
     pub completed: Vec<CompletedInfo>,
     pub error: Option<String>,
@@ -243,8 +259,6 @@ pub struct Session {
     file_ids: AtomicU64,
     /// Yêu cầu nhận file đang chờ quyết định — [Self::snapshot] trả về cho UI.
     pending: StdMutex<Option<IncomingInfo>>,
-    /// Lỗi transfer gần nhất — [Self::snapshot] trả về cho UI.
-    last_error: StdMutex<Option<String>>,
     /// Lời mời của máy A — đọc không cần lock pairing (accept() giữ lock rất lâu).
     invite: StdMutex<Option<StoredInvite>>,
 }
@@ -265,7 +279,6 @@ impl Session {
             peer_name: StdMutex::new(None),
             file_ids: AtomicU64::new(first_file_id),
             pending: StdMutex::new(None),
-            last_error: StdMutex::new(None),
             invite: StdMutex::new(None),
         }
     }
@@ -310,7 +323,7 @@ impl Session {
         send: SendStream,
         recv: RecvStream,
     ) {
-        let control = transfer::Control::spawn(send, recv);
+        let control = transfer::Control::spawn(send, recv, connection.clone());
         let sender = Sender::new(connection.clone(), Arc::clone(&control));
         // Người nhận luôn hỏi người dùng trước khi ghi file (không auto-accept).
         let receiver = Receiver::start(connection.clone(), control, |_| Decision::Ask);
@@ -544,6 +557,24 @@ impl Session {
         let paired = self
             .runtime
             .block_on(async { self.paired.lock().await.clone() });
+        let mut completed = Vec::new();
+        let mut receive_errors = Vec::new();
+        if let Some(p) = &paired {
+            while let Some((file_id, result)) = p.receiver.try_next_result_with_id() {
+                self.clear_pending(file_id);
+                match result {
+                    Ok(done) => {
+                        completed.push(completed_info(done));
+                    }
+                    Err(err) => {
+                        receive_errors.push(ReceiveErrorInfo {
+                            file_id,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
         let incoming = {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.is_none() {
@@ -553,23 +584,6 @@ impl Session {
             }
             pending.clone()
         };
-        let mut completed = Vec::new();
-        if let Some(p) = &paired {
-            while let Some(result) = p.receiver.try_next_result() {
-                match result {
-                    Ok(done) => {
-                        self.clear_pending(done.file_id);
-                        completed.push(completed_info(done));
-                    }
-                    Err(err) => {
-                        *self
-                            .last_error
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = Some(err.to_string());
-                    }
-                }
-            }
-        }
         let progress = paired.as_ref().and_then(|p| {
             let (name, sent, total) = p.sender.progress().snapshot();
             let (name, sent, total, sending) = if total > 0 {
@@ -589,18 +603,33 @@ impl Session {
                 None
             }
         });
+        let receive_progress = paired
+            .as_ref()
+            .map(|p| {
+                p.receiver
+                    .progresses()
+                    .into_iter()
+                    .map(|(file_id, progress)| {
+                        let (_, sent, total) = progress.snapshot();
+                        ReceiveProgressInfo {
+                            file_id,
+                            sent,
+                            total,
+                            active: progress.is_active(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         SessionState {
             phase: self.state(),
             sas: self.sas_slot().clone().unwrap_or_default(),
             progress,
+            receive_progress,
+            receive_errors,
             incoming,
             completed,
-            // Lỗi cũng "drain" như `completed`: UI xử lý một lần, không kẹt ở lỗi cũ.
-            error: self
-                .last_error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            error: None,
         }
     }
 
@@ -641,6 +670,12 @@ impl Session {
         }
     }
 
+    /// Lấy các tin chat đang chờ để UI tiêu thụ mà không đổi cấu trúc snapshot hiện có.
+    pub fn drain_chat(&self) -> Result<Vec<String>, FfiError> {
+        let paired = self.paired_handle()?;
+        Ok(self.runtime.block_on(paired.sender.drain_chat()))
+    }
+
     /// Tiến độ transfer realtime (gửi hoặc nhận) để UI hiện tên file + %.
     pub fn progress(&self) -> Result<ProgressInfo, FfiError> {
         let paired = self.paired_handle()?;
@@ -662,11 +697,18 @@ impl Session {
     /// Gửi file: `fd` do Kotlin bàn giao (`detachFd`), `filename` là tên hiển thị.
     /// Chặn tới khi xong; trả về size + BLAKE3.
     pub fn request_transfer(&self, fd: i32, filename: String) -> Result<String, FfiError> {
+        if fd < 0 {
+            return Err(FfiError::InvalidArgument(
+                "file descriptor không hợp lệ".into(),
+            ));
+        }
+        // SAFETY: the caller transfers ownership even when the session is unavailable.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
         let file_id = self.next_file_id();
         let sender = self.paired_handle()?.sender.clone();
-        let sent = self
-            .runtime
-            .block_on(sender.send_file_fd(file_id, fd as RawFd, filename))?;
+        let sent =
+            self.runtime
+                .block_on(sender.send_file_fd(file_id, fd.into_raw_fd(), filename))?;
         Ok(format!("size={} blake3={}", sent.size, hex(&sent.blake3)))
     }
 
@@ -681,9 +723,14 @@ impl Session {
 
     /// Người nhận: đồng ý nhận vào FD đích (Kotlin mở bằng SAF rồi `detachFd`).
     pub fn accept_transfer(&self, file_id: u64, fd: i32) -> Result<(), FfiError> {
-        let paired = self.paired_handle()?;
+        if fd < 0 {
+            return Err(FfiError::InvalidArgument(
+                "file descriptor không hợp lệ".into(),
+            ));
+        }
         // SAFETY: Kotlin đã detachFd, quyền sở hữu FD chuyển sang Rust kể cả khi accept lỗi.
         let target = Target::Fd(unsafe { OwnedFd::from_raw_fd(fd as RawFd) });
+        let paired = self.paired_handle()?;
         paired
             .receiver
             .accept(file_id, target)

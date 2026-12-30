@@ -42,6 +42,10 @@ fn all_variants() -> Vec<Msg> {
             offset: 10,
         },
         Msg::TransferDone { file_id: 7 },
+        Msg::TransferQueued { file_id: 7 },
+        Msg::ChatMessage {
+            text: "Xin chào".into(),
+        },
     ]
 }
 

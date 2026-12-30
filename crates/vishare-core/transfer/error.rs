@@ -23,4 +23,10 @@ pub enum TransferError {
     UnexpectedMessage(String),
     #[error("control stream đã đóng")]
     Closed,
+    #[error("đang gửi một file khác")]
+    Busy,
+    #[error("mã transfer đã tồn tại")]
+    Duplicate,
+    #[error("tin nhắn rỗng hoặc quá dài")]
+    InvalidChat,
 }

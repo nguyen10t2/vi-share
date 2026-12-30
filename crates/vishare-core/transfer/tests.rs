@@ -1,8 +1,8 @@
 //! Test transfer engine (`docs/todos/phase-3-transfer.md` §2–4).
 
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::net::UdpSocket;
+#[cfg(unix)]
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,11 +73,9 @@ async fn control_pair() -> (Pair, Arc<Control>, Arc<Control>) {
         .await
         .unwrap();
     let (server_send, server_recv) = pair.server.accept_bi().await.unwrap();
-    (
-        pair,
-        Control::spawn(send, recv),
-        Control::spawn(server_send, server_recv),
-    )
+    let client = Control::spawn(send, recv, pair.client.clone());
+    let server = Control::spawn(server_send, server_recv, pair.server.clone());
+    (pair, client, server)
 }
 
 fn temp_dir() -> PathBuf {
@@ -95,6 +93,507 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, bytes).unwrap();
     path
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_decision_stays_alive_and_accepts_after_original_deadline() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let waiting = tokio::spawn(async move { wait_for_decision(&mut rx).await });
+    for _ in 0..3 {
+        tokio::time::advance(RESPONSE_TIMEOUT - Duration::from_secs(1)).await;
+        tx.send(Msg::TransferQueued { file_id: 1 }).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+    }
+    tx.send(Msg::TransferAccept { file_id: 1 }).await.unwrap();
+    assert!(waiting.await.unwrap().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_decision_has_a_total_deadline_despite_heartbeats() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let waiting = tokio::spawn(async move { wait_for_decision(&mut rx).await });
+    tokio::task::yield_now().await;
+    for _ in 0..4 {
+        tokio::time::advance(RESPONSE_TIMEOUT - Duration::from_secs(1)).await;
+        tx.send(Msg::TransferQueued { file_id: 1 }).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+    }
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(matches!(
+        waiting.await.unwrap(),
+        Err(TransferError::Timeout(QUEUED_DECISION_TIMEOUT))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_decision_times_out_without_heartbeat_and_handles_cancel() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let waiting = tokio::spawn(async move { wait_for_decision(&mut rx).await });
+    tx.send(Msg::TransferQueued { file_id: 1 }).await.unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(RESPONSE_TIMEOUT).await;
+    assert!(matches!(
+        waiting.await.unwrap(),
+        Err(TransferError::Timeout(_))
+    ));
+
+    let (tx, mut rx) = mpsc::channel(8);
+    tx.send(Msg::TransferQueued { file_id: 2 }).await.unwrap();
+    tx.send(Msg::TransferCancel { file_id: 2 }).await.unwrap();
+    assert!(matches!(
+        wait_for_decision(&mut rx).await,
+        Err(TransferError::Cancelled)
+    ));
+}
+
+#[tokio::test]
+async fn queued_decision_handles_rejection_closed_and_unexpected_message() {
+    let (tx, mut rx) = mpsc::channel(8);
+    tx.send(Msg::TransferQueued { file_id: 1 }).await.unwrap();
+    tx.send(Msg::TransferReject {
+        file_id: 1,
+        reason: RejectReason::Busy,
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        wait_for_decision(&mut rx).await,
+        Err(TransferError::Rejected(RejectReason::Busy))
+    ));
+
+    let (tx, mut rx) = mpsc::channel(1);
+    drop(tx);
+    assert!(matches!(
+        wait_for_decision(&mut rx).await,
+        Err(TransferError::Closed)
+    ));
+
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.send(Msg::TransferDone { file_id: 1 }).await.unwrap();
+    assert!(matches!(
+        wait_for_decision(&mut rx).await,
+        Err(TransferError::UnexpectedMessage(_))
+    ));
+}
+
+#[tokio::test]
+async fn chat_is_bidirectional_and_does_not_block_transfer_control() {
+    let source = temp_dir();
+    let path = write_file(&source, "chat-transfer.txt", b"data");
+    let (pair, client, server) = control_pair().await;
+    let sender = Sender::new(pair.client.clone(), Arc::clone(&client));
+    let receiver = Receiver::start(pair.server.clone(), Arc::clone(&server), |_| Decision::Ask);
+    let sending = tokio::spawn(async move { sender.send_file(1, path).await });
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .file_id,
+        1
+    );
+    client.send_chat("Xin chào").await.unwrap();
+    server.send_chat("Hello").await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), server.next_chat())
+            .await
+            .unwrap(),
+        Some("Xin chào".into())
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), client.next_chat())
+            .await
+            .unwrap(),
+        Some("Hello".into())
+    );
+    assert!(matches!(
+        client.send_chat("  ").await,
+        Err(TransferError::InvalidChat)
+    ));
+    assert!(matches!(
+        client.send_chat(&"x".repeat(MAX_CHAT_BYTES + 1)).await,
+        Err(TransferError::InvalidChat)
+    ));
+    receiver.reject(1, RejectReason::Declined).unwrap();
+    assert!(matches!(
+        sending.await.unwrap(),
+        Err(TransferError::Rejected(_))
+    ));
+    fs::remove_dir_all(source).ok();
+}
+
+#[tokio::test]
+async fn drain_chat_collects_buffered_messages_in_order() {
+    let (_pair, client, server) = control_pair().await;
+    client.send_chat("first").await.unwrap();
+    client.send_chat("second").await.unwrap();
+
+    let messages = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let messages = server.drain_chat().await;
+            if messages.len() == 2 {
+                return messages;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(messages, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn oversized_incoming_chat_closes_connection() {
+    let (pair, client, _server) = control_pair().await;
+    client
+        .send(&Msg::ChatMessage {
+            text: "x".repeat(MAX_CHAT_BYTES + 1),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), pair.client.closed())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn overflowing_chat_queue_does_not_close_connection() {
+    let (pair, client, server) = control_pair().await;
+    for _ in 0..33 {
+        client.send_chat("message").await.unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), server.next_chat())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), pair.client.closed())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pending_user_decision_notifies_sender_before_rejection() {
+    let (pair, client_control, server_control) = control_pair().await;
+    let receiver = Receiver::start(pair.server.clone(), server_control, |_| Decision::Ask);
+    let mut responses = client_control.register(91);
+    client_control
+        .send(&Msg::TransferRequest {
+            file_id: 91,
+            filename: "pending.txt".into(),
+            size: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .file_id,
+        91
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap(),
+        Some(Msg::TransferQueued { file_id: 91 })
+    );
+    receiver.reject(91, RejectReason::Declined).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap(),
+        Some(Msg::TransferReject {
+            file_id: 91,
+            reason: RejectReason::Declined,
+        })
+    );
+}
+
+#[tokio::test]
+async fn cancellation_removes_pending_user_request() {
+    let source = temp_dir();
+    let path = write_file(&source, "cancel-pending.txt", b"data");
+    let (pair, client_control, server_control) = control_pair().await;
+    let sender = Sender::new(pair.client.clone(), client_control);
+    let receiver = Receiver::start(pair.server.clone(), server_control, |_| Decision::Ask);
+    let task_sender = sender.clone();
+    let task = tokio::spawn(async move { task_sender.send_file(91, path).await });
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .file_id,
+        91
+    );
+    sender.cancel(91).await.unwrap();
+    assert!(matches!(task.await.unwrap(), Err(TransferError::Cancelled)));
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 91);
+    assert!(matches!(result, Err(TransferError::Cancelled)));
+    assert!(matches!(
+        receiver.reject(91, RejectReason::Declined),
+        Err(TransferError::Closed)
+    ));
+    fs::remove_dir_all(source).ok();
+}
+
+#[tokio::test]
+async fn cancellation_after_accept_stops_before_file_data() {
+    let destination = temp_dir();
+    let target = destination.join("cancel-after-accept.txt");
+    let (pair, client_control, server_control) = control_pair().await;
+    let receiver = Receiver::start(pair.server.clone(), server_control, |_| Decision::Ask);
+    let mut responses = client_control.register(91);
+    client_control
+        .send(&Msg::TransferRequest {
+            file_id: 91,
+            filename: "cancel-after-accept.txt".into(),
+            size: 4,
+        })
+        .await
+        .unwrap();
+    receiver.next_request(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap(),
+        Some(Msg::TransferQueued { file_id: 91 })
+    );
+    receiver.accept(91, Target::Path(target.clone())).unwrap();
+    client_control
+        .send(&Msg::TransferCancel { file_id: 91 })
+        .await
+        .unwrap();
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 91);
+    assert!(matches!(result, Err(TransferError::Cancelled)));
+    assert!(!target.exists());
+    fs::remove_dir_all(destination).ok();
+}
+
+#[tokio::test]
+async fn pending_receive_requests_are_bounded_and_cancel_frees_space() {
+    let (pair, client_control, server_control) = control_pair().await;
+    let receiver = Receiver::start(pair.server.clone(), server_control, |_| Decision::Ask);
+
+    for file_id in 0..=TRANSFER_LIMIT as u64 {
+        let mut responses = client_control.register(file_id);
+        client_control
+            .send(&Msg::TransferRequest {
+                file_id,
+                filename: format!("{file_id}.txt"),
+                size: 0,
+            })
+            .await
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap();
+        if file_id < TRANSFER_LIMIT as u64 {
+            assert_eq!(response, Some(Msg::TransferQueued { file_id }));
+        } else {
+            assert_eq!(
+                response,
+                Some(Msg::TransferReject {
+                    file_id,
+                    reason: RejectReason::Busy,
+                })
+            );
+        }
+    }
+
+    client_control
+        .send(&Msg::TransferCancel { file_id: 0 })
+        .await
+        .unwrap();
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 0);
+    assert!(matches!(result, Err(TransferError::Cancelled)));
+
+    let mut responses = client_control.register(100);
+    client_control
+        .send(&Msg::TransferRequest {
+            file_id: 100,
+            filename: "new.txt".into(),
+            size: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap(),
+        Some(Msg::TransferQueued { file_id: 100 })
+    );
+}
+
+#[tokio::test]
+async fn receive_limit_queues_five_and_rejects_overflow() {
+    let destination = temp_dir();
+    let (pair, client_control, server_control) = control_pair().await;
+    let dest = destination.clone();
+    let receiver = Receiver::start(pair.server.clone(), server_control, move |incoming| {
+        Decision::Accept(Target::Path(dest.join(&incoming.filename)))
+    });
+    let mut responses = Vec::new();
+    for id in 0..=(TRANSFER_LIMIT * 2) as u64 {
+        let mut rx = client_control.register(id);
+        client_control
+            .send(&Msg::TransferRequest {
+                file_id: id,
+                filename: format!("{id}.txt"),
+                size: 1,
+            })
+            .await
+            .unwrap();
+        if id < TRANSFER_LIMIT as u64 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(Msg::TransferAccept { file_id: id })
+            );
+        } else if id == (TRANSFER_LIMIT * 2) as u64 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(Msg::TransferReject {
+                    file_id: id,
+                    reason: RejectReason::Busy,
+                })
+            );
+        }
+        responses.push(rx);
+    }
+    for rx in &mut responses[TRANSFER_LIMIT..TRANSFER_LIMIT * 2] {
+        assert!(rx.try_recv().is_err());
+    }
+    assert!(receiver.progress_for(0).unwrap().is_active());
+    assert!(
+        !receiver
+            .progress_for(TRANSFER_LIMIT as u64)
+            .unwrap()
+            .is_active()
+    );
+    client_control
+        .send(&Msg::TransferCancel {
+            file_id: (TRANSFER_LIMIT + 1) as u64,
+        })
+        .await
+        .unwrap();
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, (TRANSFER_LIMIT + 1) as u64);
+    assert!(matches!(result, Err(TransferError::Cancelled)));
+
+    client_control
+        .send(&Msg::TransferCancel { file_id: 0 })
+        .await
+        .unwrap();
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 0);
+    assert!(matches!(result, Err(TransferError::Cancelled)));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), responses[TRANSFER_LIMIT].recv())
+            .await
+            .unwrap(),
+        Some(Msg::TransferAccept {
+            file_id: TRANSFER_LIMIT as u64,
+        })
+    );
+    assert!(
+        receiver
+            .progress_for(TRANSFER_LIMIT as u64)
+            .unwrap()
+            .is_active()
+    );
+    drop(receiver);
+    fs::remove_dir_all(destination).ok();
+}
+
+#[tokio::test]
+async fn concurrent_receive_progress_and_failures_are_independent() {
+    let destination = temp_dir();
+    let (pair, client_control, server_control) = control_pair().await;
+    let dest = destination.clone();
+    let receiver = Receiver::start(pair.server.clone(), server_control, move |incoming| {
+        Decision::Accept(Target::Path(dest.join(&incoming.filename)))
+    });
+    for (id, size) in [(0, 6), (1, 5)] {
+        let mut responses = client_control.register(id);
+        client_control
+            .send(&Msg::TransferRequest {
+                file_id: id,
+                filename: format!("{id}.txt"),
+                size,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            responses.recv().await,
+            Some(Msg::TransferAccept { file_id: id })
+        );
+        client_control
+            .send(&Msg::FileMetadata {
+                file_id: id,
+                filename: format!("{id}.txt"),
+                size,
+            })
+            .await
+            .unwrap();
+    }
+    let mut first = pair.client.open_uni().await.unwrap();
+    first.write_all(&0u64.to_le_bytes()).await.unwrap();
+    first.write_all(b"abc").await.unwrap();
+    let mut second = pair.client.open_uni().await.unwrap();
+    second.write_all(&1u64.to_le_bytes()).await.unwrap();
+    second.write_all(b"hello").await.unwrap();
+    let p0 = receiver.progress_for(0).unwrap();
+    let p1 = receiver.progress_for(1).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if p0.snapshot().1 == 3 && p1.snapshot().1 == 5 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(p0.snapshot(), ("0.txt".into(), 3, 6));
+    assert_eq!(p1.snapshot(), ("1.txt".into(), 5, 5));
+
+    client_control
+        .send(&Msg::TransferCancel { file_id: 0 })
+        .await
+        .unwrap();
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 0);
+    assert!(matches!(result, Err(TransferError::Cancelled)));
+    drop(first);
+    assert!(receiver.progress_for(0).is_none());
+    assert!(receiver.progress_for(1).is_some());
+    second.finish().unwrap();
+    client_control
+        .send(&Msg::FileComplete {
+            file_id: 1,
+            blake3: *blake3::hash(b"hello").as_bytes(),
+        })
+        .await
+        .unwrap();
+    let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 1);
+    assert!(result.is_ok());
+    assert_eq!(fs::read(destination.join("1.txt")).unwrap(), b"hello");
+    fs::remove_dir_all(destination).ok();
 }
 
 #[tokio::test]
@@ -135,53 +634,79 @@ async fn transfers_zero_one_and_one_megabyte_files() {
 }
 
 #[tokio::test]
-async fn concurrent_transfers_do_not_mix() {
+async fn second_send_is_rejected_until_first_finishes() {
     let source = temp_dir();
-    let destination = temp_dir();
     let (pair, client_control, server_control) = control_pair().await;
-    let sender = Sender::new(pair.client.clone(), client_control);
-    let dest = destination.clone();
-    let receiver = Receiver::start(pair.server.clone(), server_control, move |incoming| {
-        Decision::Accept(Target::Path(dest.join(&incoming.filename)))
-    });
-
-    let mut paths = Vec::new();
-    for index in 0..3u8 {
-        let bytes: Vec<u8> = (0..256 * 1024)
-            .map(|i| (i as u8).wrapping_add(index))
-            .collect();
-        paths.push(write_file(&source, &format!("file-{index}.bin"), &bytes));
-    }
-
-    let (a, b, c) = tokio::join!(
-        sender.send_file(1, &paths[0]),
-        sender.send_file(2, &paths[1]),
-        sender.send_file(3, &paths[2]),
-    );
-    for result in [a, b, c] {
-        result.unwrap();
-    }
-
-    let mut completed = HashMap::new();
-    for _ in 0..3 {
-        let done = receiver
-            .next(Duration::from_secs(10))
+    let sender = Sender::new(pair.client.clone(), Arc::clone(&client_control));
+    let other_sender = Sender::new(pair.client.clone(), client_control);
+    let receiver = Receiver::start(pair.server.clone(), server_control, |_| Decision::Ask);
+    let path = write_file(&source, "file.bin", b"data");
+    let first = {
+        let sender = sender.clone();
+        let path = path.clone();
+        tokio::spawn(async move { sender.send_file(1, path).await })
+    };
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
             .await
             .unwrap()
-            .unwrap();
-        completed.insert(done.file_id, done);
-    }
-    for (index, path) in paths.iter().enumerate() {
-        let name = format!("file-{index}.bin");
-        assert!(completed.contains_key(&(index as u64 + 1)));
-        assert_eq!(
-            fs::read(destination.join(name)).unwrap(),
-            fs::read(path).unwrap()
-        );
-    }
-
+            .file_id,
+        1
+    );
+    assert!(matches!(
+        other_sender.send_file(2, &path).await,
+        Err(TransferError::Busy)
+    ));
+    receiver.reject(1, RejectReason::Declined).unwrap();
+    assert!(matches!(
+        first.await.unwrap(),
+        Err(TransferError::Rejected(_))
+    ));
+    let retry = {
+        let path = path.clone();
+        tokio::spawn(async move { other_sender.send_file(2, path).await })
+    };
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .file_id,
+        2
+    );
+    receiver.reject(2, RejectReason::Declined).unwrap();
+    assert!(matches!(
+        retry.await.unwrap(),
+        Err(TransferError::Rejected(_))
+    ));
     fs::remove_dir_all(source).ok();
-    fs::remove_dir_all(destination).ok();
+}
+
+#[tokio::test]
+async fn dropping_send_future_closes_session_and_releases_slot() {
+    let source = temp_dir();
+    let path = write_file(&source, "interrupted.bin", b"data");
+    let (pair, client_control, server_control) = control_pair().await;
+    let sender = Sender::new(pair.client.clone(), Arc::clone(&client_control));
+    let receiver = Receiver::start(pair.server.clone(), server_control, |_| Decision::Ask);
+    let task = tokio::spawn(async move { sender.send_file(7, path).await });
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .file_id,
+        7
+    );
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(5), pair.server.closed())
+        .await
+        .unwrap();
+    assert!(!client_control.sending.load(Ordering::Relaxed));
+    assert!(!client_control.cancels.lock().unwrap().contains_key(&7));
+    fs::remove_dir_all(source).ok();
 }
 
 #[tokio::test]
@@ -221,6 +746,51 @@ async fn cancel_flag_is_set_from_control_message() {
 }
 
 #[tokio::test]
+async fn duplicate_transfer_id_does_not_replace_cancellation_flag() {
+    let (_pair, client, _) = control_pair().await;
+    let flag = client.try_register_cancel(77).unwrap();
+    assert!(client.try_register_cancel(77).is_none());
+    assert!(!flag.load(Ordering::Relaxed));
+    client.unregister(77);
+    assert!(client.try_register_cancel(77).is_some());
+    client.unregister(77);
+}
+
+#[tokio::test]
+async fn send_rejects_id_already_used_by_incoming_request() {
+    let source = temp_dir();
+    let path = write_file(&source, "id.bin", b"data");
+    let (pair, client_control, server_control) = control_pair().await;
+    let receiver = Receiver::start(pair.client.clone(), Arc::clone(&client_control), |_| {
+        Decision::Ask
+    });
+    server_control
+        .send(&Msg::TransferRequest {
+            file_id: 77,
+            filename: "incoming".into(),
+            size: 1,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver
+            .next_request(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .file_id,
+        77
+    );
+    let sender = Sender::new(pair.client.clone(), Arc::clone(&client_control));
+    assert!(matches!(
+        sender.send_file(77, path).await,
+        Err(TransferError::Duplicate)
+    ));
+    assert!(!client_control.sending.load(Ordering::Relaxed));
+    receiver.reject(77, RejectReason::Declined).unwrap();
+    fs::remove_dir_all(source).ok();
+}
+
+#[tokio::test]
 async fn wrong_digest_is_reported() {
     let destination = temp_dir();
     let (pair, client_control, server_control) = control_pair().await;
@@ -239,10 +809,13 @@ async fn wrong_digest_is_reported() {
         })
         .await
         .unwrap();
-    assert!(matches!(
-        responses.recv().await,
-        Some(Msg::TransferAccept { .. })
-    ));
+    loop {
+        match responses.recv().await {
+            Some(Msg::TransferQueued { .. }) => continue,
+            Some(Msg::TransferAccept { .. }) => break,
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
 
     client_control
         .send(&Msg::FileMetadata {
@@ -303,6 +876,7 @@ async fn transfers_one_gigabyte() {
     fs::remove_dir_all(destination).ok();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn transfers_via_file_descriptors() {
     let source = temp_dir();
@@ -425,10 +999,13 @@ async fn rejected_request_is_identified_while_another_receive_completes() {
     receiver
         .accept(1, Target::Path(destination.join("1.bin")))
         .unwrap();
-    assert!(matches!(
-        responses.recv().await,
-        Some(Msg::TransferAccept { .. })
-    ));
+    loop {
+        match responses.recv().await {
+            Some(Msg::TransferQueued { .. }) => continue,
+            Some(Msg::TransferAccept { .. }) => break,
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
     receiver.reject(2, RejectReason::Declined).unwrap();
     let (id, result) = receiver.next_with_id(Duration::from_secs(5)).await.unwrap();
     assert_eq!(id, 2);

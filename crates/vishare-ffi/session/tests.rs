@@ -336,3 +336,38 @@ fn close_during_accept_unblocks_the_host() {
 
     fs::remove_dir_all(&dir).ok();
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn unpaired_transfer_calls_close_transferred_fds() {
+    use std::os::fd::IntoRawFd;
+
+    let dir = std::env::temp_dir().join(format!("vishare-unpaired-fd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "host".into(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(host.request_transfer(-1, "invalid".into()).is_err());
+    assert!(host.accept_transfer(1, -1).is_err());
+    for (index, receive) in [false, true].into_iter().enumerate() {
+        let path = dir.join(format!("fd-{index}"));
+        let fd = std::fs::File::create(&path).unwrap().into_raw_fd();
+        if receive {
+            assert!(host.accept_transfer(1, fd).is_err());
+        } else {
+            assert!(host.request_transfer(fd, "file".into()).is_err());
+        }
+        assert_ne!(
+            std::fs::read_link(format!("/proc/self/fd/{fd}")).ok(),
+            Some(path)
+        );
+    }
+    host.close_session();
+    std::fs::remove_dir_all(dir).unwrap();
+}

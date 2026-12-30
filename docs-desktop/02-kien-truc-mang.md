@@ -6,27 +6,29 @@
 
 | Chủ đề | Fact trong repository |
 | --- | --- |
-| Sản phẩm | [README gốc](../README.md) mô tả Android thử nghiệm, Wi-Fi Direct, QR và truyền file hai chiều; không phải ứng dụng desktop LAN. [Workspace](../Cargo.toml) có `vishare-core`, `vishare-ffi` và [vishare-desktop](../crates/vishare-desktop/Cargo.toml) dùng GPUI; chưa có crate `core-quic`. |
-| Core | [Cargo.toml core](../crates/vishare-core/Cargo.toml) ghim Quinn 0.11.12, Rustls, Tokio và postcard. [transport/config.rs](../crates/vishare-core/transport/config.rs) có ALPN `vishare/1`, cấu hình pinned và cả cấu hình bỏ kiểm tra dùng cho thử nghiệm. [Ví dụ smoke](../crates/vishare-core/examples/quic_smoke.rs) không phải pairing an toàn cho production. |
+| Sản phẩm | [README gốc](../README.md) mô tả Android thử nghiệm, Wi-Fi Direct, QR và truyền file hai chiều; không phải ứng dụng desktop LAN. [Workspace](../Cargo.toml) có `vishare-core`, `vishare-ffi` và [vishare-desktop](../crates/vishare-desktop/Cargo.toml) dùng Rune; chưa có crate `core-quic`. |
+| Core | [Cargo.toml core](../crates/vishare-core/Cargo.toml) ghim Quinn 0.11.12, Rustls, Tokio và postcard. [transport/config.rs](../crates/vishare-core/transport/config.rs) có ALPN `vishare/2`, cấu hình pinned và cả cấu hình bỏ kiểm tra dùng cho thử nghiệm. [Ví dụ smoke](../crates/vishare-core/examples/quic_smoke.rs) không phải pairing an toàn cho production. |
 | Pairing | [pairing/session.rs](../crates/vishare-core/pairing/session.rs) tạo endpoint, ghim fingerprint phía client theo invitation, trao đổi Hello và PairConfirm; server không yêu cầu client certificate. [pairing/qr.rs](../crates/vishare-core/pairing/qr.rs) có địa chỉ, fingerprint, sid, nonce, hạn và có thể có thông tin nhóm Wi-Fi. Tin cậy QR là điều kiện quan trọng, không suy ra xác thực hai chiều chỉ từ TLS. |
 | Android/FFI | [vishare-ffi/session.rs](../crates/vishare-ffi/session.rs) có một slot `paired` mỗi Session, tự gọi `confirm` trong `connect`/`accept`; README gốc nói Android tự nhận file. API core có cơ chế quyết định nhận/từ chối, nhưng điều đó không chứng minh UX Android yêu cầu đồng ý. |
-| Giao thức | [protocol/mod.rs](../crates/vishare-core/protocol/mod.rs) dùng frame độ dài u32 little-endian + postcard, tối đa 64 KiB, có pairing và transfer, không có message chat hay đàm phán capability/version trong Hello. Có `ResumeRequest`/`ResumeAck` trong enum không chứng minh resume hoạt động. |
+| Giao thức | [protocol/mod.rs](../crates/vishare-core/protocol/mod.rs) dùng frame độ dài u32 little-endian + postcard, tối đa 64 KiB, có pairing, transfer và chat trong phiên; chưa có đàm phán capability/version trong Hello. Có `ResumeRequest`/`ResumeAck` trong enum không chứng minh resume hoạt động. |
 | File | [transfer/mod.rs](../crates/vishare-core/transfer/mod.rs) và [transfer/receiver.rs](../crates/vishare-core/transfer/receiver.rs) có control, stream dữ liệu, quyết định nhận và kiểm tra BLAKE3; sender chờ `TransferDone`. Chưa thể suy ra chính sách file tạm, không ghi đè hoặc khôi phục sau ngắt phù hợp desktop. |
 | Discovery/đa peer | Workspace và dependency core hiện không cho thấy DNS-SD hay bộ quản lý nhiều peer. Quinn có thể phục vụ nhiều kết nối, nhưng Session FFI hiện không phải bằng chứng sản phẩm đa peer. |
 
 ## 2. Ranh giới kiến trúc đề xuất
 
 ```text
-GPUI (hiển thị, thao tác người dùng, chọn file)
-    ↕ command / event / snapshot có giới hạn
-Desktop coordinator (vòng đời, discovery, quản lý peer và tác vụ)
+Rune View (layout, input, clipboard và native file picker)
+    ↕ user Action / state
+ViewModel thuần Rust (presentation state, validation và transitions)
+    ↕ Effect / backend command
+Desktop app adapter (Rune Waker, service/file adapters)
     ↕ API Rust bất đồng bộ
 vishare-core được đánh giá/mở rộng (pairing, protocol, transfer)
     ↕ Quinn + Rustls + Tokio
 UDP / LAN
 ```
 
-**Đề xuất:** GPUI không sở hữu socket hay chặn UI bằng network/file I/O; coordinator chạy tác vụ bất đồng bộ và chuyển sự kiện về UI theo cơ chế an toàn của GPUI. Dùng core trực tiếp thay vì bắt buộc qua UniFFI nếu spike chứng minh API và vòng đời phù hợp. Không gọi các hàm FFI `block_on` trực tiếp trên UI. Quyền chọn file, firewall và discovery là adapter theo OS; không giả định GPUI cung cấp discovery hay capture. API, cách tích hợp runtime và nền tảng GPUI cụ thể **chưa quyết định**.
+**Hiện trạng:** View chỉ dựng các trang connection/transfer/chat; ViewModel không phụ thuộc Rune và xử lý Action/backend Event. App adapter chạy start/network và chuẩn bị đích nhận trên worker, đánh thức UI bằng Rune `Waker`, còn native picker và clipboard đi qua `Tx`. `vishare-core` tiếp tục sở hữu pairing/protocol/transfer; `backend.rs` điều phối service/event riêng cho desktop. Discovery, quản lý peer và UniFFI chưa được bổ sung. Rune yêu cầu Rust 1.99 cho desktop; core/FFI vẫn giữ 1.88.
 
 Quinn cung cấp endpoint có thể vừa kết nối vừa nhận, stream tin cậy độc lập trong một kết nối; ứng dụng vẫn phải định nghĩa framing và điều phối. QUIC dùng UDP, không phải HTTP/3; không đảm bảo xuyên firewall, NAT hay kết nối khi máy đổi mạng. Giữ control và dữ liệu file tách stream, giới hạn tài nguyên và đo cạnh tranh; không hứa thông lượng hay hỗ trợ video.
 
@@ -61,7 +63,7 @@ Khi mDNS bị chặn hoặc không tìm thấy, cho nhập IP và cổng hoặc 
 
 ## 6. Version và capability
 
-**Fact:** ALPN `vishare/1` là nhãn transport hiện tại, không phải cơ chế thương lượng khả năng ứng dụng; `Hello` hiện không chứa version/capability. Enum postcard hiện tại là hợp đồng wire cần giữ thận trọng: thêm/sắp xếp biến thể hoặc trường không tự bảo đảm tương thích với binary cũ.
+**Fact:** ALPN `vishare/2` là nhãn transport hiện tại và không tương thích với bản `vishare/1`; nó không thương lượng khả năng ứng dụng, `Hello` hiện không chứa version/capability. Enum postcard hiện tại là hợp đồng wire cần giữ thận trọng: thêm/sắp xếp biến thể hoặc trường không tự bảo đảm tương thích với binary cũ.
 
 **Đề xuất:** thiết kế bootstrap có framing và version rõ ràng, thương lượng giao của các phiên bản được hỗ trợ, sau xác thực trao đổi capability và giới hạn; tính năng chỉ bật khi cả hai hỗ trợ. Từ chối phiên bản không tương thích với lý do an toàn, bỏ qua extension không bắt buộc theo quy tắc đã đặc tả, từ chối extension bắt buộc không hiểu; không âm thầm hạ chuẩn xác thực. Định nghĩa hành vi khi capability thay đổi, message lạ, giới hạn độ dài và timeout. Khóa capability vào phiên xác thực theo thiết kế được rà soát.
 
@@ -85,7 +87,7 @@ Trước liên thông cần thỏa thuận bootstrap/version, ALPN, framing, xá
 
 | Spike | Kết quả cần đo/kiểm tra trước quyết định |
 | --- | --- |
-| GPUI + Tokio + core | Vòng đời runtime, chuyển event về UI, hủy không treo, API core và build/đóng gói từng OS; Windows cần kiểm tra vì các module hiện dùng `std::os::fd`. |
+| Rune + Tokio + core | Vòng đời runtime/Waker, chuyển event về UI, hủy không treo, API core và build/đóng gói từng OS; Windows cần kiểm tra vì các module hiện dùng `std::os::fd`. |
 | DNS-SD | Thư viện/adapter, `_udp`, xung đột tên, TTL, nhiều interface, IPv6 scope, sleep/wake, firewall; fallback nhập địa chỉ khi multicast bị lọc. |
 | Pairing | Chọn và rà soát quy trình, thư viện chuẩn cho đăng ký khóa thiết bị và xác thực hai phía; kiểm thử sai thông tin, từ chối, giới hạn thử, thay/thu hồi và consent; không coi tự xác nhận FFI là consent. |
 | Protocol | Bootstrap mới với peer cũ/mới, ALPN, phiên bản, capability, message lạ và giới hạn; vector wire và test tương thích. |
@@ -100,4 +102,4 @@ Linux và Windows là nền tảng mục tiêu; phiên bản OS, service type, c
 - [Quinn: Endpoint, stream và TLS](https://docs.rs/quinn/latest/quinn/) và [Connection: đóng, stream, ACK](https://docs.rs/quinn/latest/quinn/struct.Connection.html) — đặc tính thư viện, không phải bằng chứng ứng dụng đã tích hợp desktop.
 - [RFC 6762 — Multicast DNS](https://www.rfc-editor.org/info/rfc6762/), [RFC 6763 — DNS-SD](https://www.rfc-editor.org/info/rfc6763/) và [RFC 8882 — quyền riêng tư/bảo mật DNS-SD](https://www.rfc-editor.org/info/rfc8882/) — discovery và giới hạn tiết lộ dữ liệu.
 - [Android NsdManager](https://developer.android.com/reference/kotlin/android/net/nsd/NsdManager.html) — đăng ký, discovery, resolve bất đồng bộ; [quyền mạng cục bộ Android](https://developer.android.com/privacy-and-security/local-network-permission) — điều kiện theo target SDK và lựa chọn picker.
-- [GPUI](https://github.com/zed-industries/gpui) — dự án upstream; cần kiểm tra phiên bản và hỗ trợ nền tảng khi làm spike.
+- [Rune](https://github.com/anomalyco/rune) — framework UI upstream; desktop hiện ghim revision trong `crates/vishare-desktop/Cargo.toml`.

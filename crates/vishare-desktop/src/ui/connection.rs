@@ -1,224 +1,191 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use rune::{El, TextStyle, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
-use gpui::{ClipboardItem, Context, div, prelude::*, px, rgb};
-use gpui_component::{
-    IconName,
-    scroll::{Scrollbar, ScrollbarShow},
-    tooltip::Tooltip,
-};
+use crate::ui::view_model::{Action, SessionPhase};
 
-use super::{Backend, Command, Desktop, button, card, style, title};
+use super::{app::Desktop, style};
 
-impl Desktop {
-    pub(super) fn render_connection(
-        &mut self,
-        mut root: gpui::Stateful<gpui::Div>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        if self.backend.is_none() {
-            root = root
+pub(super) fn view(s: &Desktop, k: &Kit) -> El {
+    let mut content = col()
+        .w_full()
+        .gap(20.0)
+        .child(style::title("Kết nối thiết bị", k))
+        .child(style::subtitle(
+            "Tạo lời mời an toàn hoặc kết nối với thiết bị đã gửi mã mời.",
+            k,
+        ));
+
+    let body = match &s.vm.session {
+        SessionPhase::Disconnected => disconnected(s, k),
+        SessionPhase::StartingHost => waiting("Đang tạo lời mời…", "Mở cổng kết nối an toàn.", k),
+        SessionPhase::Hosting { invitation } => hosting(s, invitation, k),
+        SessionPhase::Connecting => {
+            waiting("Đang kết nối…", "Đang thiết lập phiên với thiết bị kia.", k)
+        }
+        SessionPhase::Verifying { code, peer_name } => verifying(code, peer_name.as_deref(), k),
+        SessionPhase::Confirming => waiting(
+            "Đang chờ xác nhận",
+            "Thiết bị kia cần xác nhận cùng mã bảo mật.",
+            k,
+        ),
+        SessionPhase::Paired => waiting(
+            "Đã kết nối",
+            "Thiết bị đã ghép đôi. Bạn có thể chuyển file hoặc trò chuyện.",
+            k,
+        ),
+        SessionPhase::Closing => waiting("Đang đóng kết nối…", "Đang kết thúc phiên an toàn.", k),
+    };
+    content = content.child(body);
+    if s.vm.session.has_backend() {
+        content = content.child(
+            Button::new("Đóng kết nối")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(|s: &mut Desktop| s.dispatch(Action::Close))
+                .build(k),
+        );
+    }
+    content
+}
+
+fn disconnected(s: &Desktop, k: &Kit) -> El {
+    let host_input = TextInput::new(&s.host_input)
+        .label("IPv4 LAN của máy này")
+        .placeholder("192.168.1.10")
+        .on_edit(|s: &mut Desktop| &mut s.host_input)
+        .build(k)
+        .key("host-address");
+    let invitation_input = TextInput::new(&s.invitation_input)
+        .label("Mã mời")
+        .placeholder("Dán mã mời từ thiết bị kia")
+        .on_edit(|s: &mut Desktop| &mut s.invitation_input)
+        .build(k)
+        .key("invitation");
+
+    let mut host_actions = row()
+        .gap(8.0)
+        .child(
+            Button::new("Tạo lời mời LAN")
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut Desktop| {
+                    s.dispatch(Action::HostLan(s.host_input.text.clone()));
+                })
+                .build(k),
+        )
+        .child(
+            Button::new("Thử trên máy này")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Desktop| s.dispatch(Action::HostLocal))
+                .build(k),
+        );
+    if s.address.is_some() {
+        host_actions = host_actions.child(
+            Button::new("Dùng địa chỉ dòng lệnh")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Desktop| match s.address.clone() {
+                    Some(Ok(address)) => s.dispatch(Action::HostCli(address)),
+                    Some(Err(error)) => s.dispatch(Action::StartFailed(error)),
+                    None => {}
+                })
+                .build(k),
+        );
+    }
+
+    col()
+        .gap(14.0)
+        .child(
+            style::panel(k)
                 .child(
-                    card()
-                        .child(title("TẠO LỜI MỜI"))
-                        .child(style::text("IPv4 LAN của máy này"))
-                        .child(style::muted_text("Chọn địa chỉ IPv4 trên cùng mạng với thiết bị kia. Cổng được chọn tự động."))
-                        .child(self.host_input.clone())
-                        .child(button("host-lan", "Tạo lời mời LAN", cx.listener(|this, _, _, cx| {
-                            let result = lan_address(this.host_input.read(cx).text())
-                                .and_then(|addr| Backend::host(addr, "ViShare Desktop".into()));
-                            this.start(result, cx);
-                        })))
-                        .child(style::muted_text("Thử trên cùng máy: chỉ dùng 127.0.0.1, thiết bị khác không kết nối được."))
-                        .child(button("host-local", "Thử trên máy này", cx.listener(|this, _, _, cx| {
-                            this.start(Backend::host(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "ViShare Desktop".into()), cx);
-                        })))
-                        .when(self.address.is_some(), |card| card.child(button("host-cli", "Dùng địa chỉ dòng lệnh", cx.listener(|this, _, _, cx| {
-                            let result = this.address.clone().expect("CLI address exists")
-                                .and_then(validate_cli_address)
-                                .and_then(|addr| Backend::host(addr, "ViShare Desktop".into()));
-                            this.start(result, cx);
-                        })))),
+                    text("TẠO LỜI MỜI")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(style::subtitle(
+                    "Chọn địa chỉ IPv4 trong cùng mạng với thiết bị kia. Cổng được chọn tự động.",
+                    k,
+                ))
+                .child(host_input)
+                .child(host_actions),
+        )
+        .child(
+            style::panel(k)
+                .child(
+                    text("NHẬP LỜI MỜI")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(invitation_input)
+                .child(
+                    Button::new("Kết nối")
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|s: &mut Desktop| {
+                            s.dispatch(Action::Connect(s.invitation_input.text.clone()));
+                        })
+                        .build(k),
+                ),
+        )
+}
+
+fn hosting(_s: &Desktop, invitation: &str, k: &Kit) -> El {
+    let invitation = invitation.to_owned();
+    style::panel(k)
+        .child(
+            text("LỜI MỜI CỦA BẠN")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(style::subtitle(
+            "Gửi mã này cho thiết bị bạn tin tưởng. Mã mời có thời hạn.",
+            k,
+        ))
+        .child(style::mono(invitation.clone(), k))
+        .child(
+            Button::new("Sao chép lời mời")
+                .variant(ButtonVariant::Submit)
+                .build(k)
+                .on_press(move |_: &mut Desktop, tx: &mut rune::Tx| {
+                    tx.copy(invitation.clone());
+                }),
+        )
+}
+
+fn verifying(code: &str, peer_name: Option<&str>, k: &Kit) -> El {
+    let peer = peer_name.unwrap_or("thiết bị khác");
+    style::panel(k)
+        .child(
+            text("XÁC MINH THIẾT BỊ")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(style::subtitle(
+            "So sánh mã trên cả hai thiết bị trước khi tiếp tục.",
+            k,
+        ))
+        .child(
+            text(code)
+                .font(TextStyle::new(28.0, 600.0).lh(36.0).tracking(1.0))
+                .color(k.c.text_base),
+        )
+        .child(style::body(format!("Thiết bị: {peer}"), k))
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Mã trùng khớp")
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|s: &mut Desktop| s.dispatch(Action::ConfirmSas(true)))
+                        .build(k),
                 )
                 .child(
-                    card()
-                        .child(title("NHẬP LỜI MỜI"))
-                        .child(style::muted_text("Dán mã mời nhận được từ thiết bị khác."))
-                        .child(self.invitation_input.clone())
-                        .child(button(
-                            "connect",
-                            "Kết nối",
-                            cx.listener(|this, _, _, cx| {
-                                let text = this.invitation_input.read(cx).text().trim().to_string();
-                                let result = if text.is_empty() {
-                                    Err("Vui lòng nhập hoặc dán mã mời".to_string())
-                                } else {
-                                    Backend::connect(text, "ViShare Desktop".into())
-                                };
-                                this.start(result, cx);
-                            }),
-                        )),
-                );
-        } else {
-            root = root.child(button(
-                "close",
-                "Đóng kết nối",
-                cx.listener(|this, _, _, _| this.send(Command::Close)),
-            ));
-        }
-        if let Some(invitation) = &self.invitation {
-            let invitation = invitation.clone();
-            root = root.child(
-                card()
-                    .child(title("LỜI MỜI CỦA BẠN"))
-                    .child(
-                        div()
-                            .relative()
-                            .min_w_0()
-                            .h(px(60.))
-                            .rounded_lg()
-                            .bg(rgb(style::BACKGROUND))
-                            .child(
-                                div()
-                                    .id("invitation-code")
-                                    .w_full()
-                                    .h(px(48.))
-                                    .flex()
-                                    .items_center()
-                                    .overflow_x_scroll()
-                                    .track_scroll(&self.invitation_scroll)
-                                    .pl_3()
-                                    .child(
-                                        div()
-                                            .whitespace_nowrap()
-                                            .pr(px(52.))
-                                            .child(invitation.clone()),
-                                    ),
-                            )
-                            .child(
-                                div().absolute().top_0().left_0().w_full().h_full().child(
-                                    Scrollbar::horizontal(&self.invitation_scroll)
-                                        .id("invitation-scrollbar")
-                                        .scrollbar_show(ScrollbarShow::Always),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .id("copy")
-                                    .absolute()
-                                    .right_0()
-                                    .top(px(6.))
-                                    .w(px(40.))
-                                    .h(px(48.))
-                                    .bg(rgb(style::BACKGROUND))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_lg()
-                                    .cursor_pointer()
-                                    .hover(|item| item.bg(rgb(style::SELECTED)))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Sao chép lời mời").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            invitation.clone(),
-                                        ));
-                                        this.status = "Đã sao chép mã mời vào clipboard".into();
-                                        cx.notify();
-                                    }))
-                                    .child(style::icon(IconName::Copy)),
-                            ),
-                    )
-                    .child(style::muted_text("Cuộn ngang để xem toàn bộ mã mời."))
-                    .child(style::muted_text(
-                        "Mã mời có thời hạn; nếu hết hạn, hãy tạo lời mời mới.",
-                    ))
-                    .child(style::muted_text(
-                        "Giữ mã mời riêng tư, chỉ gửi cho người bạn tin tưởng.",
-                    )),
-            );
-        }
-        if let Some((code, peer)) = &self.sas {
-            root = root.child(
-                card()
-                    .child(title("XÁC MINH THIẾT BỊ"))
-                    .child(style::muted_text(
-                        "So sánh mã trên cả hai thiết bị trước khi tiếp tục.",
-                    ))
-                    .child(format!(
-                        "Mã SAS: {code} — {}",
-                        peer.as_deref().unwrap_or("thiết bị khác")
-                    ))
-                    .child(button(
-                        "confirm",
-                        "Mã trùng khớp",
-                        cx.listener(|this, _, _, cx| {
-                            this.send(Command::ConfirmSas(true));
-                            this.sas = None;
-                            this.status = "Đang chờ xác nhận từ thiết bị kia…".into();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(button(
-                        "reject-sas",
-                        "Mã không khớp",
-                        cx.listener(|this, _, _, cx| {
-                            this.send(Command::ConfirmSas(false));
-                            this.sas = None;
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        root
-    }
+                    Button::new("Mã không khớp")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(|s: &mut Desktop| s.dispatch(Action::ConfirmSas(false)))
+                        .build(k),
+                ),
+        )
 }
 
-fn lan_address(text: &str) -> Result<SocketAddr, String> {
-    let ip: Ipv4Addr = text
-        .trim()
-        .parse()
-        .map_err(|_| "Nhập địa chỉ IPv4 LAN hợp lệ của máy này".to_string())?;
-    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast() {
-        return Err("Chọn IPv4 LAN cụ thể, không dùng loopback hoặc địa chỉ quảng bá".into());
-    }
-    Ok(SocketAddr::from((ip, 0)))
-}
-
-fn validate_cli_address(addr: SocketAddr) -> Result<SocketAddr, String> {
-    if addr.ip().is_unspecified()
-        || addr.ip().is_multicast()
-        || addr.ip() == IpAddr::V4(Ipv4Addr::BROADCAST)
-    {
-        return Err(
-            "Địa chỉ host phải là IP cụ thể, không dùng địa chỉ wildcard hoặc multicast".into(),
-        );
-    }
-    Ok(addr)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_address_validation() {
-        assert_eq!(
-            lan_address(" 192.168.1.10 ").unwrap(),
-            "192.168.1.10:0".parse().unwrap()
-        );
-        for ip in [
-            "",
-            "0.0.0.0",
-            "127.0.0.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::1",
-            "not an ip",
-        ] {
-            assert!(lan_address(ip).is_err(), "{ip}");
-        }
-        assert!(validate_cli_address("0.0.0.0:1234".parse().unwrap()).is_err());
-        assert!(validate_cli_address("127.0.0.1:1234".parse().unwrap()).is_ok());
-    }
+fn waiting(title: &str, description: &str, k: &Kit) -> El {
+    style::panel(k)
+        .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(style::subtitle(description, k))
 }

@@ -202,7 +202,7 @@ enum RejectReason { Declined, Busy, InsufficientSpace, Unsupported }
 2. Rust: `UdpSocket::from_raw_fd(fd)` (hoặc `socket2`) → `quinn::Endpoint::new(EndpointConfig, Some(server_config) | None, socket, runtime)`.
    **[Fact]** `Endpoint::new` nhận socket + `Arc<dyn Runtime>` — BYO socket là API chính thức, không fork Quinn.
 3. Server: `endpoint.accept()` → `Incoming` → `Connection`. Client: `endpoint.set_default_client_config(...)`, `connect(addr, server_name)`.
-4. TLS config với custom verifier + ALPN `b"vishare/1"`, tắt resumption (`pairing-protocol.md` §3).
+4. TLS config với custom verifier + ALPN `b"vishare/2"`, tắt resumption (`pairing-protocol.md` §3); bản cũ dùng `vishare/1` không kết nối được.
 5. Một Tokio multi-thread runtime toàn cục trong `vishare-core`, UniFFI bridge qua `runtime.spawn` (`dependencies.md` §5).
 
 Chi tiết bind socket vào Wi-Fi Direct network: `android-networking.md`.

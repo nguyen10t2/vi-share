@@ -250,6 +250,14 @@ class TransferRunner private constructor(context: Context) {
         null
     }
 
+    /** Drain tin chat nhận được từ Rust trong lúc poll snapshot. */
+    fun drainChat(): List<String> = try {
+        session?.drainChat() ?: emptyList()
+    } catch (error: Exception) {
+        log("drainChat: ${error.javaClass.simpleName}:${error.message}")
+        emptyList()
+    }
+
     /** File đích trong `Download/ViShare` (dễ tìm) — fd bàn giao cho Rust, [TargetFd.commit]
      *  gọi khi transfer xong (clear `IS_PENDING` trên Android 10+).
      *  shortcut: app bị kill giữa chừng thì row `IS_PENDING` còn lại do MediaStore tự dọn
@@ -268,7 +276,10 @@ class TransferRunner private constructor(context: Context) {
 
     /** Đồng ý nhận file vào FD đích ([prepareTarget] sinh fd). */
     fun acceptRequest(fileId: ULong, fd: Int): Boolean = try {
-        val active = session ?: return false
+        val active = session ?: run {
+            ParcelFileDescriptor.adoptFd(fd).close()
+            return false
+        }
         active.acceptTransfer(fileId, fd)
         true
     } catch (error: Exception) {
@@ -288,7 +299,11 @@ class TransferRunner private constructor(context: Context) {
 
     /** Gửi file từ FD đã `detachFd`; blocking tới khi xong, trả `"size=.. blake3=.."`. */
     fun sendFileFd(fd: Int, filename: String): String? = try {
-        session?.requestTransfer(fd, filename)
+        val active = session ?: run {
+            ParcelFileDescriptor.adoptFd(fd).close()
+            return null
+        }
+        active.requestTransfer(fd, filename)
     } catch (error: Exception) {
         log("send failed: ${error.javaClass.simpleName}:${error.message}")
         onProblem(Problem(ProblemKind.TransferFailed, error.message))
@@ -504,14 +519,6 @@ class TransferRunner private constructor(context: Context) {
 
 /** Kết quả gửi — đủ cho UI hiện thông báo hoàn tất. */
 data class SendResult(val name: String, val size: Long)
-
-/** Mở file đích (tạo/truncate) rồi `detachFd` — Rust sở hữu fd, Kotlin không close. */
-internal fun openTargetFd(target: File): Int =
-    ParcelFileDescriptor.open(
-        target,
-        ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or
-                ParcelFileDescriptor.MODE_TRUNCATE,
-    ).detachFd()
 
 /** Tên file an toàn: chỉ basename, chặn `..` và ký tự điều khiển. */
 internal fun sanitizeFileName(raw: String): String {

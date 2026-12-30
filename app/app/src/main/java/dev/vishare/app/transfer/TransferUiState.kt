@@ -19,6 +19,7 @@ enum class ProblemKind {
     PeerUnreachable,
     PeerDisconnected,
     TransferFailed,
+    SendBusy,
 }
 
 /** [detail] là thông điệp gốc từ Rust khi có — hiện thêm dưới câu dịch. */
@@ -64,6 +65,8 @@ data class TransferUiState(
     val sas: String = "",
     /** Feed 2 chiều, mới nhất lên đầu. */
     val transfers: List<TransferItem> = emptyList(),
+    /** Tin nhắn nhận được trong phiên hiện tại. */
+    val chatMessages: List<String> = emptyList(),
 )
 
 /** Hợp đồng View → ViewModel: mọi thao tác người dùng đi qua đây. */

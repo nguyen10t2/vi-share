@@ -4,7 +4,7 @@
 
 ## Yêu cầu và ranh giới
 
-Mô hình quán nét/phòng máy trường hướng tới một admin do người triển khai cấu hình thủ công, quản lý một nhóm trong LAN, thêm và thu hồi thành viên có danh tính lâu dài. Peer thường chỉ chat và gửi/nhận file, không quản trị, xem hay điều khiển máy khác. Desktop hướng tới Linux và Windows, dùng GPUI và core/transport QUIC; chat P2P và truyền file trực tiếp phụ thuộc đường mạng, nhận file là quyết định riêng.
+Mô hình quán nét/phòng máy trường hướng tới một admin do người triển khai cấu hình thủ công, quản lý một nhóm trong LAN, thêm và thu hồi thành viên có danh tính lâu dài. Peer thường chỉ chat và gửi/nhận file, không quản trị, xem hay điều khiển máy khác. Desktop hướng tới Linux và Windows, dùng Rune và core/transport QUIC; chat P2P và truyền file trực tiếp phụ thuộc đường mạng, nhận file là quyết định riêng.
 
 Admin xem đồng thời các peer sau khi từng cặp xác thực ID-pass và cả hai chấp thuận; từng phiên xem cũng cần hai bên đồng ý. Peer chọn nguồn và cấp quyền capture theo yêu cầu của OS. Desktop chỉ xem màn hình; điều khiển chuột/bàn phím từ xa nằm ngoài phạm vi hiện tại. Không ghi hình hay giám sát ngầm.
 
@@ -18,13 +18,13 @@ Cần bên quản lý quyết định có chế độ consent hợp lệ cho má
 
 Hiện chỉ có một máy Linux để phát triển và kiểm thử cục bộ. Có thể kiểm thử logic và hai tiến trình loopback trên máy này, nhưng không thay thế kiểm thử hai máy thật, mạng LAN thực tế hoặc Windows; các bước đó cần môi trường bổ sung trước nghiệm thu.
 
-Hiện tại [README gốc](../README.md) mô tả ứng dụng Android thử nghiệm truyền file giữa hai thiết bị; không suy ra desktop, chat, nhóm hay chia sẻ màn hình đã có. `vishare-core` có QUIC và truyền file, nhưng khả năng tái sử dụng và bảo mật cho desktop cần được đánh giá.
+Hiện tại [README gốc](../README.md) mô tả Android thử nghiệm và prototype desktop: desktop có ghép nối bằng mã mời, xác nhận SAS, file và chat tạm qua phiên; discovery, nhóm và chia sẻ màn hình chưa hoàn tất. Kết quả loopback không thay thế kiểm thử trên LAN nhiều máy.
 
-## Đo điều hướng desktop
+## UI desktop
 
-Chạy `RUST_LOG=vishare_desktop::navigation_timing=debug cargo run --locked -p vishare-desktop` rồi nhấn giữa hai tab. Log chỉ gồm tên tab cố định, hướng và thời gian microsecond; không ghi nội dung giao diện. Nhấn tab đang chọn không tạo phép đo; nếu nhiều lần nhấn xảy ra trước render, chỉ lần cuối được giữ.
+Desktop dùng Rune với theme, icon vector, Inter và OpenMono từ hệ sinh thái OpenCode. `crates/vishare-desktop/src/ui/view_model.rs` giữ presentation state và chuyển user intent/backend event; các module connection/transfer/chat chỉ dựng màn hình. `vishare-core` vẫn sở hữu pairing/protocol/transfer, còn `crates/vishare-desktop/src/backend.rs` là service adapter cho network.
 
-`click_to_render_end_us` đo từ đầu xử lý click đến cuối `Desktop::render`; `render_method_us` chỉ đo phần xây dựng cây element trong phương thức đó, không bao gồm layout, paint, GPU hay trình bày lên màn hình. `click_to_next_frame_callback_us` đo đến callback của lần yêu cầu frame tiếp theo sau render; GPUI gọi callback trước khi vẽ frame tiếp theo. Đây không phải thời điểm pixel xuất hiện, cũng không đảm bảo callback sẽ chạy nếu không có frame tiếp theo hoặc cửa sổ đóng. Không dùng số này làm thời gian hiển thị thực tế.
+Chạy `cargo run --locked -p vishare-desktop`. Rune yêu cầu Rust 1.99 cho desktop; `vishare-core` và `vishare-ffi` vẫn giữ MSRV 1.88. Hiện chỉ kiểm tra runtime Linux; cần build và kiểm thử riêng trên Windows trước khi công bố hỗ trợ nền tảng.
 
 ## Mục lục
 

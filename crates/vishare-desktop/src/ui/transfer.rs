@@ -1,204 +1,125 @@
-use std::{io, path::PathBuf};
+use rune::{El, ScrollSpec, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
-use gpui::{Context, PathPromptOptions, div, prelude::*, px, relative, rgb};
+use crate::ui::view_model::{Action, IncomingFile};
 
-use super::{Command, Desktop, button, card, progress::ActiveProgress, style, title};
+use super::{app::Desktop, style};
 
-fn receive_destination(downloads: Option<PathBuf>, filename: &str) -> io::Result<PathBuf> {
-    if !vishare_core::protocol::is_safe_filename(filename) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Tên file không hợp lệ",
+pub(super) fn view(s: &Desktop, k: &Kit) -> El {
+    let mut content = col()
+        .key("transfer-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(20.0)
+        .child(style::title("Truyền file", k))
+        .child(style::subtitle(
+            "Gửi file trực tiếp, hoặc xem và xử lý yêu cầu nhận.",
+            k,
+        ));
+
+    if !s.vm.session.paired() {
+        return k.scroll_bar(
+            content.child(
+                style::panel(k)
+                    .child(
+                        text("Chưa kết nối")
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base),
+                    )
+                    .child(style::subtitle(
+                        "Kết nối thiết bị trước khi gửi hoặc nhận file.",
+                        k,
+                    )),
+            ),
+        );
+    }
+
+    content = content.child(
+        style::panel(k)
+            .child(text("GỬI FILE").font(k.ty.ui_medium).color(k.c.text_base))
+            .child(style::subtitle(
+                "Chọn một file trên thiết bị này để gửi an toàn.",
+                k,
+            ))
+            .child(
+                Button::new("Chọn file để gửi")
+                    .variant(ButtonVariant::Submit)
+                    .disabled(s.vm.sending.is_some())
+                    .build(k)
+                    .on_press(|s: &mut Desktop, tx: &mut rune::Tx| s.choose_file(tx)),
+            ),
+    );
+
+    if let Some(progress) = &s.vm.sending {
+        content = content.child(progress_card(
+            "ĐANG GỬI",
+            progress.label(),
+            progress.fraction(),
+            k,
         ));
     }
-    let downloads = downloads.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "Không tìm thấy thư mục Downloads")
-    })?;
-    let directory = downloads.join("vi-share");
-    std::fs::create_dir_all(&directory)?;
-    let name: String = filename
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
-                '_'
+    for (_, progress) in &s.vm.receiving {
+        content = content.child(progress_card(
+            if progress.active {
+                "ĐANG NHẬN"
             } else {
-                c
-            }
-        })
-        .collect();
-    let name = name.trim_end_matches(['.', ' ']);
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
+                "ĐANG CHỜ NHẬN"
+            },
+            progress.label(),
+            progress.fraction(),
+            k,
+        ));
+    }
+    for file in &s.vm.incoming {
+        content = content.child(incoming_card(file, k));
+    }
+    if s.vm.incoming.is_empty() && s.vm.sending.is_none() && s.vm.receiving.is_empty() {
+        content = content.child(style::subtitle("Không có file đang chờ.", k));
+    }
+    k.scroll_bar(content)
+}
+
+fn incoming_card(file: &IncomingFile, k: &Kit) -> El {
+    let (id, filename, size) = (file.id, file.filename.clone(), file.size);
+    style::panel(k)
+        .child(
+            text("FILE ĐANG CHỜ")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(style::body(format!("{filename} · {size} bytes"), k))
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Chấp nhận")
+                        .variant(ButtonVariant::Submit)
+                        .on_press(move |s: &mut Desktop| {
+                            s.dispatch(Action::AcceptFile {
+                                id,
+                                filename: filename.clone(),
+                            });
+                        })
+                        .build(k),
+                )
+                .child(
+                    Button::new("Từ chối")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut Desktop| s.dispatch(Action::RejectFile(id)))
+                        .build(k),
+                ),
+        )
+}
+
+fn progress_card(heading: &str, label: String, fraction: Option<f32>, k: &Kit) -> El {
+    let progress = fraction.map_or_else(
+        || "Đang chuẩn bị…".to_owned(),
+        |fraction| format!("{:.0}%", fraction * 100.0),
     );
-    let name = if name.is_empty() {
-        "file".to_owned()
-    } else if reserved {
-        format!("_{name}")
-    } else {
-        name.to_owned()
-    };
-    Ok(directory.join(name))
-}
-
-fn progress_card(heading: &'static str, progress: &ActiveProgress) -> gpui::Div {
-    let mut track = div()
-        .w_full()
-        .h(px(8.))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(rgb(style::BORDER));
-    if let Some(fraction) = progress.fraction() {
-        track = track.child(
-            div()
-                .h_full()
-                .w(relative(fraction))
-                .rounded_full()
-                .bg(rgb(style::ACCENT)),
-        );
-    }
-    card()
-        .child(title(heading))
-        .child(track)
-        .child(style::text(progress.label()))
-}
-
-impl Desktop {
-    fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let result = prompt.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.send(Command::SendFile(path));
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(e)) => this.status = format!("Lỗi chọn file: {e}"),
-                    Err(e) => this.status = format!("Lỗi chọn file: {e}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn accept(&mut self, file_id: u64, filename: &str, cx: &mut Context<Self>) {
-        // shortcut: dirs uses ~/Downloads on macOS; use a native lookup if configurable locations are required.
-        match receive_destination(dirs::download_dir(), filename) {
-            Ok(destination) => {
-                self.send(Command::AcceptFile {
-                    file_id,
-                    destination,
-                });
-                self.status = "Đang gửi yêu cầu nhận…".into();
-            }
-            Err(error) => self.status = format!("Không thể chuẩn bị nơi lưu: {error}"),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_transfer(
-        &mut self,
-        mut root: gpui::Stateful<gpui::Div>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        if self.paired && self.sending.is_none() {
-            root = root.child(card().child(title("TRUYỀN FILE")).child(button(
-                "send",
-                "Chọn file để gửi",
-                cx.listener(|this, _, _, cx| this.choose_file(cx)),
-            )));
-        }
-        if let Some(progress) = &self.sending {
-            root = root.child(progress_card("ĐANG GỬI", progress));
-        }
-        if let Some((_, progress)) = &self.receiving {
-            root = root.child(progress_card("ĐANG NHẬN", progress));
-        }
-        for (id, filename, size) in &self.incoming {
-            let id = *id;
-            let filename = filename.clone();
-            let label = format!("File đến: {filename} ({size} bytes)");
-            root = root.child(
-                card()
-                    .child(title("FILE ĐANG CHỜ"))
-                    .child(style::text(label))
-                    .child(button(
-                        ("accept", id),
-                        "Chấp nhận",
-                        cx.listener(move |this, _, _, cx| this.accept(id, &filename, cx)),
-                    ))
-                    .child(button(
-                        ("reject", id),
-                        "Từ chối",
-                        cx.listener(move |this, _, _, cx| {
-                            this.send(Command::RejectFile { file_id: id });
-                            this.incoming.retain(|item| item.0 != id);
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        root
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn destination_validates_and_creates_directory() {
-        let root = std::env::temp_dir().join(format!("vishare-destination-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(receive_destination(None, "a.txt").is_err());
-        assert!(receive_destination(Some(root.clone()), "../escape").is_err());
-        assert!(!root.exists());
-        assert_eq!(
-            receive_destination(Some(root.clone()), "CON.txt").unwrap(),
-            root.join("vi-share/_CON.txt")
-        );
-        assert_eq!(
-            receive_destination(Some(root.clone()), "a:b?.txt").unwrap(),
-            root.join("vi-share/a_b_.txt")
-        );
-        let blocked = root.join("blocked");
-        std::fs::write(&blocked, b"x").unwrap();
-        assert!(receive_destination(Some(blocked), "a.txt").is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
+    style::panel(k)
+        .child(text(heading).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(style::body(label, k))
+        .child(style::subtitle(format!("Tiến độ: {progress}"), k))
 }

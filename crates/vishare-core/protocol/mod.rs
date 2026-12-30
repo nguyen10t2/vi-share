@@ -69,6 +69,13 @@ pub enum Msg {
     TransferDone {
         file_id: u64,
     },
+    /// The receiver is still waiting to start or decide this request.
+    TransferQueued {
+        file_id: u64,
+    },
+    ChatMessage {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,8 +98,12 @@ impl Msg {
             | Msg::FileComplete { file_id, .. }
             | Msg::ResumeRequest { file_id, .. }
             | Msg::ResumeAck { file_id, .. }
-            | Msg::TransferDone { file_id } => Some(*file_id),
-            Msg::Hello { .. } | Msg::HelloAck { .. } | Msg::PairConfirm => None,
+            | Msg::TransferDone { file_id }
+            | Msg::TransferQueued { file_id } => Some(*file_id),
+            Msg::Hello { .. }
+            | Msg::HelloAck { .. }
+            | Msg::PairConfirm
+            | Msg::ChatMessage { .. } => None,
         }
     }
 }

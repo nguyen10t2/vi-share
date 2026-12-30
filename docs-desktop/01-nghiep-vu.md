@@ -1,6 +1,6 @@
 # Đặc tả nghiệp vụ ViShare Desktop
 
-**Trạng thái:** dự thảo để thống nhất, không khẳng định tính năng đã triển khai hay cam kết phát hành. Desktop dùng GPUI và core/transport QUIC theo hướng kiến trúc yêu cầu; việc tái sử dụng `vishare-core`, giao thức và khả năng nền tảng cần được đánh giá.
+**Trạng thái:** dự thảo để thống nhất, không khẳng định tính năng đã triển khai hay cam kết phát hành. Desktop dùng Rune và core/transport QUIC; việc tái sử dụng `vishare-core`, giao thức và khả năng nền tảng cần được đánh giá.
 
 **Quan hệ với README:** tài liệu này mô tả cả MVP 1 hai peer và các yêu cầu cho MVP sau; chi tiết phát hành còn cần chốt.
 
@@ -108,5 +108,5 @@ Các ca thành công giả định nền tảng, mạng và quyền phù hợp; 
 3. Enrollment, xác minh và gắn khóa thiết bị với ID ứng dụng, thiết lập admin tin cậy, lưu trữ/bảo vệ khóa, thay thiết bị, mất khóa và thu hồi thành viên/admin được thực hiện và đồng bộ thế nào?
 4. Admin offline thì quản lý nhóm và chuyển quyền thế nào; trạng thái offline được xác định ra sao, quyền riêng tư danh sách và thực thi thu hồi khi peer offline thế nào?
 5. Chat nhóm, gửi file nhiều đích, xử lý file tạm/trùng tên và khả năng tiếp tục truyền có cần trong từng giai đoạn không? Không thay đổi quy tắc mất lịch sử khi đóng app hoặc giữ file người dùng chọn lưu.
-6. Phiên bản Linux/Windows, môi trường GPUI và capture nào được hỗ trợ; giới hạn luồng, tài nguyên và ngưỡng nghiệm thu sau đo là gì? Có cần liên thông Android và kiểm thử riêng không?
+6. Phiên bản Linux/Windows, môi trường Rune và capture nào được hỗ trợ; giới hạn luồng, tài nguyên và ngưỡng nghiệm thu sau đo là gì? Có cần liên thông Android và kiểm thử riêng không?
 7. Ngoài phạm vi MVP 1 đã nêu, phân kỳ và tiêu chí phát hành các MVP sau ra sao? Nếu muốn quản lý không cần tương tác, cần thống nhất lại chính sách đồng ý, quyền OS và mô hình tin cậy; không mặc định tự accept hay giám sát ngầm.

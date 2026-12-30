@@ -43,3 +43,20 @@ pub fn compute_sas(sid: Vec<u8>, nonce: Vec<u8>) -> Result<String, FfiError> {
 pub fn stop_endpoint() -> Result<String, FfiError> {
     Ok(transport::stop_endpoint()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::UdpSocket;
+    use std::os::fd::IntoRawFd;
+
+    #[test]
+    fn smoke_api_reports_invalid_and_unstarted_operations() {
+        assert!(connect_to("invalid".into()).is_err());
+        assert!(accept_one(0).is_err());
+        assert!(compute_sas(vec![0; 16], vec![0; 16]).is_err());
+        assert!(stop_endpoint().is_err());
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        assert!(start_endpoint(socket.into_raw_fd(), "invalid".into(), true).is_err());
+    }
+}

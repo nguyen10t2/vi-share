@@ -1,54 +1,55 @@
-use gpui::{Div, ElementId, Pixels, SharedString, Styled, div, prelude::*, px, rgb};
-use gpui_component::{
-    Icon, IconName,
-    button::{Button, ButtonVariants},
-};
+use rune::{Color, El, Family, Icon, TextStyle, col, el, icon as rune_icon, text};
+use rune_kit::Kit;
 
-pub const BACKGROUND: u32 = 0x10141b;
-pub const RAIL: u32 = 0x151b23;
-pub const SELECTED: u32 = 0x25343b;
-pub const CARD: u32 = 0x1a222c;
-pub const BORDER: u32 = 0x2c3945;
-pub const TEXT: u32 = 0xe8edf2;
-pub const TEXT_MUTED: u32 = 0x93a1b2;
-pub const ACCENT: u32 = 0x43d7d0;
+pub(super) fn title(label: &str, k: &Kit) -> El {
+    text(label)
+        .font(TextStyle::new(22.0, 600.0).lh(30.0).tracking(-0.2))
+        .color(k.c.text_base)
+}
 
-pub const SPACE_SM: Pixels = px(8.0);
-pub const SPACE_MD: Pixels = px(12.0);
-pub const SPACE_LG: Pixels = px(16.0);
+pub(super) fn subtitle(label: impl Into<String>, k: &Kit) -> El {
+    text(label.into())
+        .font(TextStyle::new(13.0, 440.0).lh(20.0))
+        .color(k.c.text_muted)
+}
 
-pub fn card() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(SPACE_MD)
+pub(super) fn body(label: impl Into<String>, k: &Kit) -> El {
+    text(label.into())
+        .font(TextStyle::new(14.0, 440.0).lh(20.0))
+        .color(k.c.text_base)
+        .wrap()
+}
+
+pub(super) fn mono(label: impl Into<String>, k: &Kit) -> El {
+    let mut font = TextStyle::new(13.0, 440.0).lh(20.0);
+    font.family = Family::Mono;
+    text(label.into())
+        .font(font)
+        .color(k.c.text_base)
+        .wrap_anywhere()
+}
+
+pub(super) fn panel(k: &Kit) -> El {
+    col()
         .w_full()
-        .p(SPACE_LG)
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(CARD))
+        .gap(12.0)
+        .padding(16.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label).primary()
+pub(super) fn divider(k: &Kit) -> El {
+    el().w(1.0).h_full().fill(k.c.border_muted)
 }
 
-pub fn text(label: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(TEXT)).child(label.into())
+pub(super) fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
+    rune_icon(glyph, size).color(color)
 }
 
-pub fn muted_text(label: impl Into<SharedString>) -> Div {
-    div()
-        .text_sm()
-        .text_color(rgb(TEXT_MUTED))
-        .child(label.into())
-}
-
-pub fn title(label: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(rgb(ACCENT)).child(label.into())
-}
-
-pub fn icon(name: IconName) -> Icon {
-    Icon::new(name)
+pub(super) fn notice_color(kind: super::view_model::NoticeKind, k: &Kit) -> Color {
+    match kind {
+        super::view_model::NoticeKind::Info => k.c.text_muted,
+        super::view_model::NoticeKind::Success => k.c.success.fg,
+        super::view_model::NoticeKind::Error => k.c.danger.fg,
+    }
 }

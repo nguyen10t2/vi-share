@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{File, OpenOptions},
     io,
     net::SocketAddr,
@@ -32,6 +33,7 @@ type ActiveReceive = (
 pub enum Command {
     ConfirmSas(bool),
     SendFile(PathBuf),
+    SendChat(String),
     AcceptFile { file_id: u64, destination: PathBuf },
     RejectFile { file_id: u64 },
     Close,
@@ -54,7 +56,10 @@ pub enum Event {
     SendStarted(TransferProgress),
     SendFailed(String),
     Sent,
-    Received(PathBuf),
+    ChatSent(String),
+    ChatReceived(String),
+    ChatFailed(String),
+    Received(u64, PathBuf),
     Error(String),
     Closed,
 }
@@ -159,7 +164,11 @@ async fn run_host(
     };
     match result {
         Ok(()) => run_pairing(Pairing::Host(host), 1, commands, events).await,
-        Err(error) => finish_error(&events, error, "connection_failed"),
+        Err(error) => finish_error(
+            &events,
+            format!("{error} (kiểm tra hai máy dùng cùng phiên bản ViShare)"),
+            "connection_failed",
+        ),
     }
 }
 
@@ -176,7 +185,11 @@ async fn run_client(
     };
     match result {
         Ok(client) => run_pairing(Pairing::Client(client), 2, commands, events).await,
-        Err(error) => finish_error(&events, error, "connection_failed"),
+        Err(error) => finish_error(
+            &events,
+            format!("{error} (kiểm tra hai máy dùng cùng phiên bản ViShare)"),
+            "connection_failed",
+        ),
     }
 }
 
@@ -253,15 +266,31 @@ async fn run_pairing(
             return;
         }
     };
-    let control = transfer::Control::spawn(send, recv);
+    let control = transfer::Control::spawn(send, recv, connection.clone());
     let sender = Sender::new(connection.clone(), Arc::clone(&control));
-    let receiver = Receiver::start(connection.clone(), control, |_| Decision::Ask);
+    let receiver = Receiver::start(connection.clone(), Arc::clone(&control), |_| Decision::Ask);
     tracing::info!(stage = "paired", "pairing lifecycle");
     let _ = events.send(Event::Paired);
     let mut next_id = first_id;
-    let mut receiving: Option<ActiveReceive> = None;
+    let mut receiving: HashMap<u64, ActiveReceive> = HashMap::new();
     let (send_done, mut send_results) = async_mpsc::unbounded_channel();
+    let (chat_send, mut chat_out) = async_mpsc::channel::<String>(32);
+    let chat_control = Arc::clone(&control);
+    let chat_events = events.clone();
+    let chat_task = tokio::spawn(async move {
+        while let Some(text) = chat_out.recv().await {
+            match chat_control.send_chat(&text).await {
+                Ok(()) => {
+                    let _ = chat_events.send(Event::ChatSent(text));
+                }
+                Err(error) => {
+                    let _ = chat_events.send(Event::ChatFailed(error.to_string()));
+                }
+            }
+        }
+    });
     let mut sending = false;
+    let mut chat_open = true;
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -286,17 +315,23 @@ async fn run_pairing(
                         let _ = send_done.send(result);
                     });
                 }
+                Some(Command::SendChat(text)) => {
+                    if chat_send.try_send(text).is_err() {
+                        let _ = events.send(Event::ChatFailed("Hàng đợi chat đã đầy hoặc phiên đã đóng".into()));
+                    }
+                }
                 Some(Command::AcceptFile { file_id, destination }) => {
                     tracing::info!(decision = "accept", "transfer consent");
-                    if receiving.is_some() {
-                        tracing::warn!(code = "receive_busy", "backend error");
-                        let _ = events.send(Event::Error("Đang nhận một file khác".into()));
+                    if receiving.contains_key(&file_id) {
+                        let _ = events.send(Event::Error("File này đang được nhận".into()));
                         continue;
                     }
+                    let Some(progress) = receiver.progress_for(file_id) else {
+                        let _ = events.send(Event::Error("Yêu cầu nhận đã kết thúc".into()));
+                        continue;
+                    };
                     match create_receive_temporary(&destination) {
                         Ok((temporary, file)) => {
-                            let progress = receiver.progress();
-                            progress.begin("", 0);
                             let saved = Arc::new(Mutex::new(None));
                             let saved_result = Arc::clone(&saved);
                             let temp_to_save = temporary.clone();
@@ -319,7 +354,7 @@ async fn run_pairing(
                                 let _ = events.send(Event::Error(error.to_string()));
                             } else {
                                 tracing::info!(direction = "receive", stage = "accepted", "transfer lifecycle");
-                                receiving = Some((file_id, temporary, saved, shutdown, publication));
+                                receiving.insert(file_id, (file_id, temporary, saved, shutdown, publication));
                                 let _ = events.send(Event::Accepted(file_id, progress));
                             }
                         }
@@ -342,27 +377,28 @@ async fn run_pairing(
             request = receiver.next_request(Duration::from_secs(3600)) => {
                 if let Some(file) = request { tracing::info!(direction = "receive", stage = "requested", "transfer lifecycle"); let _ = events.send(Event::Incoming { file_id: file.file_id, filename: file.filename, size: file.size }); }
             }
+            message = control.next_chat(), if chat_open => match message {
+                Some(text) => { let _ = events.send(Event::ChatReceived(text)); }
+                None => chat_open = false,
+            },
             result = receiver.next_with_id(Duration::from_secs(3600)) => match result {
                 Some((_, Ok(completed))) => {
-                    if receiving.as_ref().is_some_and(|(id, _, _, _, _)| *id == completed.file_id) {
-                        let (_, temporary, saved, _, _) = receiving.take().unwrap();
-                        if let Some((destination, temporary_remains)) = saved.lock().unwrap().take() {
+                    if let Some((_, temporary, saved, _, _)) = receiving.remove(&completed.file_id)
+                        && let Some((destination, temporary_remains)) = saved.lock().unwrap().take()
+                    {
                             if let Err(error) = cleanup_receive_temporary(&temporary, temporary_remains) {
                                 tracing::warn!(code = "temporary_cleanup_failed", "backend error");
                                 let _ = events.send(Event::Error(format!("Không thể xóa file tạm {}: {error}", temporary.display())));
                             }
                             tracing::info!(direction = "receive", stage = "completed", "transfer lifecycle");
-                            let _ = events.send(Event::Received(destination));
-                        }
-
+                            let _ = events.send(Event::Received(completed.file_id, destination));
                     }
                 }
                 Some((file_id, Err(error))) => {
                     tracing::warn!(code = "receive_failed", "backend error");
                     let _ = events.send(Event::RequestEnded(file_id));
                     let _ = events.send(Event::Error(error.to_string()));
-                    if receiving.as_ref().is_some_and(|(id, _, _, _, _)| *id == file_id) {
-                        let (_, temporary, saved, _, _) = receiving.take().unwrap();
+                    if let Some((_, temporary, saved, _, _)) = receiving.remove(&file_id) {
                         report_retained_receive(&events, &temporary, &saved);
                     }
                 }
@@ -371,8 +407,9 @@ async fn run_pairing(
             _ = connection.closed() => break,
         }
     }
+    chat_task.abort();
     endpoint.close(0u32.into(), b"session closed");
-    if let Some((_, temporary, saved, shutdown, publication)) = receiving {
+    for (_, (_, temporary, saved, shutdown, publication)) in receiving {
         tracing::warn!(code = "receive_incomplete", "backend error");
         close_publication(&shutdown, publication, &events).await;
         report_retained_receive(&events, &temporary, &saved);
@@ -883,6 +920,15 @@ mod tests {
         assert!(matches!(event(&host_events), Event::Paired));
         assert!(matches!(event(&client_events), Event::Paired));
 
+        host.command(Command::SendChat("Xin chào".into()));
+        assert!(matches!(event(&host_events), Event::ChatSent(text) if text == "Xin chào"));
+        assert!(matches!(event(&client_events), Event::ChatReceived(text) if text == "Xin chào"));
+        client.command(Command::SendChat("Hello".into()));
+        assert!(matches!(event(&client_events), Event::ChatSent(text) if text == "Hello"));
+        assert!(matches!(event(&host_events), Event::ChatReceived(text) if text == "Hello"));
+        host.command(Command::SendChat(" ".into()));
+        assert!(matches!(event(&host_events), Event::ChatFailed(_)));
+
         host.command(Command::SendFile(source.clone()));
         let Event::SendStarted(send_progress) = event(&host_events) else {
             panic!("expected send progress")
@@ -910,7 +956,7 @@ mod tests {
         };
         assert_eq!(id, file_id);
         assert!(
-            matches!(event(&client_events), Event::Received(path) if path == actual_destination)
+            matches!(event(&client_events), Event::Received(_, path) if path == actual_destination)
         );
         assert!(matches!(event(&host_events), Event::Sent));
         assert_eq!(
@@ -947,5 +993,128 @@ mod tests {
         assert!(matches!(event(&host_events), Event::Closed));
         client.command(Command::Close);
         assert!(matches!(event(&client_events), Event::Closed));
+    }
+
+    #[test]
+    fn receives_multiple_files_without_crossing_progress_or_cleanup() {
+        use vishare_core::protocol::{self, Msg};
+
+        let dir = std::env::temp_dir().join(format!(
+            "vishare-desktop-multi-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let (host, events) = Backend::host("127.0.0.1:0".parse().unwrap(), "host".into()).unwrap();
+        let Event::Invitation(payload) = event(&events) else {
+            panic!("expected invitation")
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut client = runtime.block_on(async {
+            ClientSession::connect_payload(&payload, "client", TIMEOUT)
+                .await
+                .unwrap()
+        });
+        assert!(matches!(event(&events), Event::Sas { .. }));
+        host.command(Command::ConfirmSas(true));
+        runtime.block_on(client.confirm(TIMEOUT)).unwrap();
+        assert!(matches!(event(&events), Event::Paired));
+        let (_endpoint, connection, mut send, mut recv) = client.into_transfer().unwrap();
+        let mut progresses = Vec::new();
+        for (id, size) in [(2, 6), (4, 5)] {
+            runtime.block_on(async {
+                protocol::write_message(
+                    &mut send,
+                    &Msg::TransferRequest {
+                        file_id: id,
+                        filename: format!("{id}.txt"),
+                        size,
+                    },
+                )
+                .await
+                .unwrap();
+            });
+            assert!(matches!(event(&events), Event::Incoming { file_id, .. } if file_id == id));
+            host.command(Command::AcceptFile {
+                file_id: id,
+                destination: dir.join(format!("{id}.txt")),
+            });
+            let Event::Accepted(file_id, progress) = event(&events) else {
+                panic!("expected accepted")
+            };
+            assert_eq!(file_id, id);
+            progresses.push(progress);
+            runtime.block_on(async {
+                loop {
+                    match protocol::read_message(&mut recv).await.unwrap() {
+                        Msg::TransferQueued { .. } => continue,
+                        Msg::TransferAccept { file_id } if file_id == id => break,
+                        other => panic!("unexpected response: {other:?}"),
+                    }
+                }
+                protocol::write_message(
+                    &mut send,
+                    &Msg::FileMetadata {
+                        file_id: id,
+                        filename: format!("{id}.txt"),
+                        size,
+                    },
+                )
+                .await
+                .unwrap();
+            });
+        }
+        let (first, mut second) = runtime.block_on(async {
+            let mut first = connection.open_uni().await.unwrap();
+            first.write_all(&2u64.to_le_bytes()).await.unwrap();
+            first.write_all(b"abc").await.unwrap();
+            let mut second = connection.open_uni().await.unwrap();
+            second.write_all(&4u64.to_le_bytes()).await.unwrap();
+            second.write_all(b"hello").await.unwrap();
+            tokio::time::timeout(TIMEOUT, async {
+                while progresses[0].snapshot().1 != 3 || progresses[1].snapshot().1 != 5 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            (first, second)
+        });
+        assert_eq!(progresses[0].snapshot(), ("2.txt".into(), 3, 6));
+        assert_eq!(progresses[1].snapshot(), ("4.txt".into(), 5, 5));
+        runtime
+            .block_on(protocol::write_message(
+                &mut send,
+                &Msg::TransferCancel { file_id: 2 },
+            ))
+            .unwrap();
+        assert!(matches!(event(&events), Event::RequestEnded(2)));
+        assert!(matches!(event(&events), Event::Error(_)));
+        assert!(matches!(event(&events), Event::Error(_)));
+        drop(first);
+        runtime.block_on(async {
+            second.finish().unwrap();
+            protocol::write_message(
+                &mut send,
+                &Msg::FileComplete {
+                    file_id: 4,
+                    blake3: [
+                        0xea, 0x8f, 0x16, 0x3d, 0xb3, 0x86, 0x82, 0x92, 0x5e, 0x44, 0x91, 0xc5,
+                        0xe5, 0x8d, 0x4b, 0xb3, 0x50, 0x6e, 0xf8, 0xc1, 0x4e, 0xb7, 0x8a, 0x86,
+                        0xe9, 0x08, 0xc5, 0x62, 0x4a, 0x67, 0x20, 0x0f,
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+        });
+        assert!(matches!(event(&events), Event::Received(4, path) if path == dir.join("4.txt")));
+        assert_eq!(std::fs::read(dir.join("4.txt")).unwrap(), b"hello");
+        host.command(Command::Close);
+        assert!(matches!(event(&events), Event::Closed));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
