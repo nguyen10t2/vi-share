@@ -30,12 +30,12 @@ P2P nghĩa là dữ liệu đi trực tiếp giữa các peer khi đường mạ
 
 ### UC-01 — Discovery, kết nối và xác thực ID-pass
 
-**Tiền điều kiện:** các peer đang chạy app và có đường LAN phù hợp; người dùng cho phép discovery nếu cần.
-1. Người dùng discovery lại và chọn peer ứng viên; tên và địa chỉ chỉ là gợi ý chưa tin cậy. Nhập địa chỉ có thể dùng để kết nối dự phòng khi discovery không tìm thấy peer, nhưng không thay thế yêu cầu discovery lại sau khi mở app.
-2. Hai bên thực hiện xác thực bằng ID-pass và xác nhận kết nối theo quy trình sẽ thiết kế; không lưu mật khẩu. Mỗi bên thấy danh tính/ngữ cảnh để quyết định chấp thuận hay từ chối.
-3. Chỉ sau khi xác thực và hai bên chấp thuận, phiên mới sẵn sàng cho các yêu cầu nghiệp vụ; quyền xem và nhận file vẫn cần sự đồng ý riêng.
+**Tiền điều kiện:** các peer desktop đang chạy app và có đường LAN cho phép liên lạc. Discovery bật mặc định khi mở app; Android không thuộc phạm vi.
+1. App tự tìm peer theo sự kiện mDNS, không polling định kỳ ở tầng ứng dụng; người dùng có thể bấm **Quét lại** để yêu cầu tìm mới rồi chọn peer ứng viên. Chỉ các peer ViShare desktop đang chạy và nhìn thấy được trên LAN mới xuất hiện. Tên và địa chỉ chỉ là gợi ý chưa tin cậy. Nhập địa chỉ có thể dùng để kết nối dự phòng khi discovery không tìm thấy peer, nhưng không thay thế xác thực.
+2. Khi người gửi yêu cầu kết nối, máy nhận hiện thông báo để người dùng chấp nhận hoặc từ chối; không tự chấp thuận hay tự thiết lập phiên. Sau khi người nhận chấp thuận, hai bên xác thực bằng ID-pass; mỗi bên thấy danh tính/ngữ cảnh và xác nhận hoặc hủy theo quy trình sẽ thiết kế. Không lưu mật khẩu.
+3. Chỉ sau khi người nhận chấp thuận, xác thực hoàn tất và hai bên xác nhận, phiên mới sẵn sàng cho các yêu cầu nghiệp vụ; quyền xem và nhận file vẫn cần sự đồng ý riêng.
 
-**Ngoại lệ:** không tìm thấy peer, sai ID-pass, từ chối, hết hạn, không tương thích hoặc mất mạng được báo rõ; không tạo phiên đã xác thực. Cách cấp, trao đổi, xác minh và hết hạn ID-pass còn phải quyết định; không ghi bí mật vào lịch sử hay log.
+**Ngoại lệ:** không tìm thấy peer, sai ID-pass, từ chối, peer đang bận, hết hạn, không tương thích hoặc mất mạng được báo rõ; không tạo phiên đã xác thực. Discovery chỉ hiển thị Online, không quảng bá trạng thái có phiên; trạng thái bận chỉ được báo khi yêu cầu kết nối bị từ chối vì peer không nhận thêm phiên. Cách cấp, trao đổi, xác minh và hết hạn ID-pass còn phải quyết định; không ghi bí mật vào lịch sử hay log.
 
 ### UC-02 — Gửi và nhận file
 
@@ -83,8 +83,8 @@ Các ca thành công giả định nền tảng, mạng và quyền phù hợp; 
 
 | Mã | Yêu cầu và tiêu chí nghiệm thu |
 | --- | --- |
-| FR-NV-01 | Discovery LAN tìm peer ứng viên chưa xác thực; sau đóng/mở app hoặc restart phải discovery lại, không khôi phục phiên cũ. Danh sách thành viên và danh tính tin cậy vẫn được giữ; nhập địa chỉ là phương án kết nối dự phòng. |
-| FR-NV-02 | Xác thực ID-pass và hai bên chấp thuận trước khi dùng phiên; sai, từ chối hoặc hết hạn không tạo phiên xác thực. Không lưu mật khẩu; xác thực không tự cấp quyền xem. |
+| FR-NV-01 | Discovery LAN bật mặc định khi desktop app mở, chỉ tìm peer ViShare desktop đang chạy và có thể liên lạc trên LAN; danh sách cập nhật theo sự kiện, không polling định kỳ ở tầng ứng dụng. Có nút Quét lại để yêu cầu tìm mới. Discovery chỉ tìm ứng viên chưa xác thực; Android ngoài phạm vi. Sau đóng/mở app hoặc restart phải discovery lại, không khôi phục phiên cũ. Danh sách thành viên và danh tính tin cậy vẫn được giữ; nhập địa chỉ là phương án kết nối dự phòng. |
+| FR-NV-02 | Yêu cầu kết nối phải được người dùng máy nhận chấp thuận rõ ràng, không tự kết nối; sau đó hai bên xác thực ID-pass và chấp thuận trước khi dùng phiên. Sai, từ chối, peer bận hoặc hết hạn không tạo phiên xác thực. Không lưu mật khẩu; xác thực không tự cấp quyền xem. |
 | FR-NV-03 | Một admin được cấu hình thủ công cho nhóm LAN; chỉ admin thêm/xóa thành viên và yêu cầu xem. Peer không tự tạo nhóm. Khi phát hiện nhiều admin cùng nhóm, báo lỗi và dừng thao tác quản trị để xử lý thủ công; không tuyên bố phát hiện được mọi xung đột. |
 | FR-NV-04 | File: từng người nhận chọn nhận/từ chối và nơi lưu; kiểm tra toàn vẹn, không ghi đè âm thầm, báo riêng hủy/lỗi. Đóng/mở app không xóa file người dùng chọn lưu. |
 | FR-NV-05 | Chat riêng P2P đúng đối tượng, không tự lộ cho admin; lỗi/ngắt không báo đã nhận. Nếu có chat nhóm, trạng thái theo từng đích không suy diễn. |
