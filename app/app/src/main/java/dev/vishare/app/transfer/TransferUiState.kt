@@ -19,6 +19,7 @@ enum class ProblemKind {
     PeerUnreachable,
     PeerDisconnected,
     TransferFailed,
+    SendBusy,
 }
 
 /** [detail] là thông điệp gốc từ Rust khi có — hiện thêm dưới câu dịch. */
@@ -50,6 +51,14 @@ data class TransferItem(
                 status == TransferStatus.Receiving
 }
 
+/** File đã nhận trong phiên hiện tại — dùng cho box "File đã nhận". */
+data class ReceivedFile(
+    val key: Long,
+    val name: String,
+    val size: Long,
+    val durationMs: Long,
+)
+
 /** Trạng thái màn hình transfer — ViewModel sinh ra, View chỉ render. */
 data class TransferUiState(
     val phase: Phase = Phase.Idle,
@@ -64,6 +73,10 @@ data class TransferUiState(
     val sas: String = "",
     /** Feed 2 chiều, mới nhất lên đầu. */
     val transfers: List<TransferItem> = emptyList(),
+    /** File đã nhận trong phiên hiện tại. */
+    val receivedFiles: List<ReceivedFile> = emptyList(),
+    /** Tin nhắn nhận được trong phiên hiện tại. */
+    val chatMessages: List<String> = emptyList(),
 )
 
 /** Hợp đồng View → ViewModel: mọi thao tác người dùng đi qua đây. */

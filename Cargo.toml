@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/vishare-core", "crates/vishare-ffi"]
+members = ["crates/vishare-core", "crates/vishare-ffi", "crates/vishare-desktop"]
 resolver = "2"
 
 [workspace.package]

@@ -46,7 +46,7 @@ MVP = xong Phase 4 với acceptance criteria đạt
 ### Phase 1 — Identity & TLS config (desktop-testable)
 
 - `identity`: rcgen sinh key P-256 + cert self-signed (hạn 24h), fingerprint SHA-256(DER) (`pairing-protocol.md` §2).
-- TLS config: custom `ServerCertVerifier` (pin fingerprint), custom `ClientCertVerifier` dự phòng (chưa bật), ALPN `b"vishare/1"`, tắt resumption (`pairing-protocol.md` §3).
+- TLS config: custom `ServerCertVerifier` (pin fingerprint), custom `ClientCertVerifier` dự phòng (chưa bật), ALPN ban đầu `b"vishare/1"` (hiện là `b"vishare/2"`), tắt resumption (`pairing-protocol.md` §3).
 - Unit test: sinh cert → fingerprint khớp golden; verifier từ chối cert sai, chấp nhận cert đúng; API rcgen 0.14 đúng (không dùng API ≤ 0.12).
 
 **Acceptance:** `cargo test` xanh; handshake QUIC loopback với cert tự sinh thành công; fingerprint không khớp → handshake fail với lỗi đúng.

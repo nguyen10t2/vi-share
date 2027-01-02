@@ -147,3 +147,227 @@ fn snapshot_drives_the_whole_ui_flow() {
     send_thread.join().unwrap().unwrap();
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn snapshot_clears_cancelled_incoming_request() {
+    let dir = std::env::temp_dir().join(format!("vishare-snapshot-cancel-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let client = Session::client(host.invitation_payload().unwrap(), "B".into()).unwrap();
+    let connect = {
+        let client = client.clone();
+        std::thread::spawn(move || client.connect(30).unwrap())
+    };
+    host.accept(30).unwrap();
+    connect.join().unwrap();
+
+    let source = dir.join("cancel.bin");
+    fs::write(&source, b"data").unwrap();
+    let send = {
+        let client = client.clone();
+        std::thread::spawn(move || {
+            let fd = fs::File::open(source).unwrap().into_raw_fd();
+            client.request_transfer(fd, "cancel.bin".into())
+        })
+    };
+    let request = (0..200)
+        .find_map(|_| {
+            let incoming = host.snapshot().incoming;
+            if incoming.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            incoming
+        })
+        .expect("pending request");
+    let paired = client.paired_handle().unwrap();
+    client
+        .runtime
+        .block_on(paired.sender.cancel(request.file_id))
+        .unwrap();
+    assert!(send.join().unwrap().is_err());
+
+    let cleared = (0..200).any(|_| {
+        let state = host.snapshot();
+        if state
+            .receive_errors
+            .iter()
+            .any(|error| error.file_id == request.file_id)
+        {
+            assert!(state.incoming.is_none());
+            true
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        }
+    });
+    assert!(cleared, "cancelled request must clear from snapshot");
+    assert!(host.snapshot().incoming.is_none());
+    host.close_session();
+    client.close_session();
+    fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn snapshot_tracks_simultaneous_receives_and_isolates_failure() {
+    use vishare_core::protocol::{self, Msg};
+
+    let dir = std::env::temp_dir().join(format!("vishare-multi-receive-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let host = Session::host_from_fd(
+        socket.into_raw_fd(),
+        Some("127.0.0.1".into()),
+        "A".into(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let payload = host.invitation_payload().unwrap();
+    let accept = {
+        let host = host.clone();
+        std::thread::spawn(move || host.accept(30).unwrap())
+    };
+    let runtime = Session::runtime().unwrap();
+    let (_endpoint, connection, mut send, mut recv) = runtime.block_on(async {
+        let mut client = ClientSession::connect_payload(&payload, "B", Duration::from_secs(30))
+            .await
+            .unwrap();
+        client.confirm(Duration::from_secs(30)).await.unwrap();
+        client.into_transfer().unwrap()
+    });
+    accept.join().unwrap();
+
+    for (id, size) in [(2, 6), (4, 5)] {
+        runtime.block_on(async {
+            protocol::write_message(
+                &mut send,
+                &Msg::TransferRequest {
+                    file_id: id,
+                    filename: format!("{id}.bin"),
+                    size,
+                },
+            )
+            .await
+            .unwrap();
+        });
+        let request = (0..200)
+            .find_map(|_| {
+                let incoming = host.snapshot().incoming;
+                if incoming.is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                incoming
+            })
+            .expect("incoming request");
+        assert_eq!(request.file_id, id);
+        host.accept_transfer(
+            id,
+            fs::File::create(dir.join(format!("{id}.bin")))
+                .unwrap()
+                .into_raw_fd(),
+        )
+        .unwrap();
+        runtime.block_on(async {
+            loop {
+                match protocol::read_message(&mut recv).await.unwrap() {
+                    Msg::TransferQueued { .. } => continue,
+                    Msg::TransferAccept { file_id } if file_id == id => break,
+                    other => panic!("unexpected response: {other:?}"),
+                }
+            }
+            protocol::write_message(
+                &mut send,
+                &Msg::FileMetadata {
+                    file_id: id,
+                    filename: format!("{id}.bin"),
+                    size,
+                },
+            )
+            .await
+            .unwrap();
+        });
+    }
+    let (first, mut second) = runtime.block_on(async {
+        let mut first = connection.open_uni().await.unwrap();
+        first.write_all(&2u64.to_le_bytes()).await.unwrap();
+        first.write_all(b"abc").await.unwrap();
+        let mut second = connection.open_uni().await.unwrap();
+        second.write_all(&4u64.to_le_bytes()).await.unwrap();
+        second.write_all(b"hello").await.unwrap();
+        (first, second)
+    });
+    let observed = (0..200).any(|_| {
+        let progress = host.snapshot().receive_progress;
+        let first = progress.iter().find(|p| p.file_id == 2);
+        let second = progress.iter().find(|p| p.file_id == 4);
+        if first.is_some_and(|p| p.sent == 3 && p.total == 6)
+            && second.is_some_and(|p| p.sent == 5 && p.total == 5)
+        {
+            true
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        }
+    });
+    assert!(observed, "both receives must report independent progress");
+    runtime.block_on(async {
+        protocol::write_message(&mut send, &Msg::TransferCancel { file_id: 2 })
+            .await
+            .unwrap();
+    });
+    let isolated = (0..200).any(|_| {
+        let state = host.snapshot();
+        if state.receive_errors.iter().any(|error| error.file_id == 2) {
+            assert!(state.receive_progress.iter().any(|p| p.file_id == 4));
+            true
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        }
+    });
+    assert!(isolated, "failure must identify only the cancelled receive");
+    drop(first);
+    runtime.block_on(async {
+        second.finish().unwrap();
+        protocol::write_message(
+            &mut send,
+            &Msg::FileComplete {
+                file_id: 4,
+                blake3: [
+                    0xea, 0x8f, 0x16, 0x3d, 0xb3, 0x86, 0x82, 0x92, 0x5e, 0x44, 0x91, 0xc5, 0xe5,
+                    0x8d, 0x4b, 0xb3, 0x50, 0x6e, 0xf8, 0xc1, 0x4e, 0xb7, 0x8a, 0x86, 0xe9, 0x08,
+                    0xc5, 0x62, 0x4a, 0x67, 0x20, 0x0f,
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let completed = (0..200).any(|_| {
+        if host
+            .snapshot()
+            .completed
+            .iter()
+            .any(|file| file.file_id == 4)
+        {
+            true
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        }
+    });
+    assert!(completed);
+    assert_eq!(fs::read(dir.join("4.bin")).unwrap(), b"hello");
+    host.close_session();
+    fs::remove_dir_all(dir).ok();
+}

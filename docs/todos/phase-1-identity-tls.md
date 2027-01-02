@@ -23,7 +23,7 @@
   - `verify_tls12_signature`/`verify_tls13_signature`: ủy quyền `rustls::crypto::verify_tls1{2,3}_signature(..., &WebPkiSupportedAlgorithms)`
   - `supported_verify_schemes()`: `provider.signature_verification_algorithms.supported_schemes()`
   - Builder 0.23: `ConfigBuilder::<ClientConfig, WantsVerifier>::dangerous().with_custom_certificate_verifier(...)` (API mới — không phải `ClientConfig::dangerous().with_custom_certificate_verifier`)
-- [x] `alpn_protocols = [b"vishare/1"]` cho **cả hai** config ([RFC 9001 §8.1](https://www.rfc-editor.org/rfc/rfc9001.html#section-8.1))
+- [x] `alpn_protocols = [b"vishare/1"]` ban đầu cho **cả hai** config; hiện đã đổi sang `vishare/2` ([RFC 9001 §8.1](https://www.rfc-editor.org/rfc/rfc9001.html#section-8.1))
 - [x] Tắt resumption: `ClientConfig::resumption = Resumption::disabled()`; không bật `enable_early_data`
 - [x] Wiring quinn: `QuicClientConfig::try_from(client_config)` → `quinn::ClientConfig::new(...)`
 

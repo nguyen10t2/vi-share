@@ -2,6 +2,7 @@
 //! (`docs/pairing-protocol.md` §7–9).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, RawFd};
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,6 +88,7 @@ impl HostSession {
     ///
     /// # Safety contract
     /// Quyền sở hữu FD chuyển sang Rust; FD được đóng đúng 1 lần khi endpoint drop.
+    #[cfg(unix)]
     pub fn from_fd(
         fd: RawFd,
         advertise: Option<IpAddr>,

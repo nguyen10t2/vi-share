@@ -8,6 +8,7 @@ pub mod pinned;
 pub mod state;
 
 use std::net::{SocketAddr, UdpSocket};
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, RawFd};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +31,7 @@ const CLOSE_REASON: &[u8] = b"vishare: stop_endpoint";
 /// Dựng endpoint từ FD socket UDP do Kotlin bàn giao (Kotlin **không** được close sau đó).
 ///
 /// `local_addr` là địa chỉ Kotlin đã bind — chỉ dùng để kiểm tra/ghi log.
+#[cfg(unix)]
 pub fn start_from_fd(
     fd: RawFd,
     local_addr: &str,
@@ -175,4 +177,104 @@ fn current_endpoint() -> Result<Endpoint, TransportError> {
             .map(|state| state.endpoint.clone())
             .ok_or(TransportError::NotStarted)
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::fd::IntoRawFd;
+
+    #[test]
+    fn endpoint_lifecycle_and_loopback_both_roles() {
+        assert!(matches!(stop_endpoint(), Err(TransportError::NotStarted)));
+        assert!(matches!(
+            connect_to("invalid"),
+            Err(TransportError::InvalidRemoteAddr { .. })
+        ));
+        assert!(matches!(
+            state::with_connection::<_, TransportError>(|_| Ok(())),
+            Err(TransportError::NotStarted)
+        ));
+
+        let invalid = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        assert!(matches!(
+            start_from_fd(invalid.into_raw_fd(), "invalid", true),
+            Err(TransportError::InvalidLocalAddr { .. })
+        ));
+
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let address = socket.local_addr().unwrap();
+        let started = start_from_fd(socket.into_raw_fd(), &address.to_string(), true).unwrap();
+        assert!(started.contains("mode=server"));
+        assert!(matches!(
+            state::with_connection::<_, TransportError>(|_| Ok(())),
+            Err(TransportError::NoConnection)
+        ));
+        let duplicate = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        assert!(matches!(
+            start_from_socket(duplicate, false),
+            Err(TransportError::AlreadyStarted)
+        ));
+
+        let runtime = state::runtime().unwrap();
+        let mut client = {
+            let _enter = runtime.enter();
+            Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap()
+        };
+        client.set_default_client_config(config::client_config().unwrap());
+        let connect = runtime.spawn(async move {
+            let connection = client
+                .connect(address, config::SERVER_NAME)
+                .unwrap()
+                .await
+                .unwrap();
+            (client, connection)
+        });
+        assert!(
+            accept_one(Duration::from_secs(5))
+                .unwrap()
+                .contains("handshake ok")
+        );
+        let (_client, connection) = runtime.block_on(connect).unwrap();
+        assert!(
+            state::with_connection::<_, TransportError>(|peer| {
+                Ok(peer.remote_address().ip().is_loopback())
+            })
+            .unwrap()
+        );
+        assert!(stop_endpoint().unwrap().contains("connection_closed=true"));
+        drop(connection);
+
+        let server_socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let address = server_socket.local_addr().unwrap();
+        let server = {
+            let _enter = runtime.enter();
+            Endpoint::new(
+                EndpointConfig::default(),
+                Some(config::server_config().unwrap()),
+                server_socket,
+                Arc::new(TokioRuntime),
+            )
+            .unwrap()
+        };
+        let accepting = runtime.spawn(async move {
+            let connection = server.accept().await.unwrap().await.unwrap();
+            (server, connection)
+        });
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        assert!(
+            start_from_socket(socket, false)
+                .unwrap()
+                .contains("mode=client")
+        );
+        assert!(
+            connect_to(&address.to_string())
+                .unwrap()
+                .contains("handshake ok")
+        );
+        let (_server, connection) = runtime.block_on(accepting).unwrap();
+        assert!(stop_endpoint().unwrap().contains("connection_closed=true"));
+        drop(connection);
+        assert!(matches!(stop_endpoint(), Err(TransportError::NotStarted)));
+    }
 }

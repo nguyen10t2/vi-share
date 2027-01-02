@@ -31,9 +31,12 @@ data class Strings(
     val connectedWith: String,
     val btnSendFile: String,
     val btnEndSession: String,
+    val chatTitle: String,
+    val chatEmpty: String,
     // Feed truyền file
     val feedTitle: String,
     val feedEmpty: String,
+    val receivedTitle: String,
     val statusQueued: String,
     val statusSending: String,
     val statusReceiving: String,
@@ -58,6 +61,7 @@ data class Strings(
     val problemPeerUnreachable: String,
     val problemPeerDisconnected: String,
     val problemTransferFailed: String,
+    val problemSendBusy: String,
 ) {
     companion object {
         fun of(language: Language): Strings = when (language) {
@@ -85,9 +89,12 @@ data class Strings(
             connectedWith = "Đã kết nối với",
             btnSendFile = "Chọn file để gửi",
             btnEndSession = "Kết thúc phiên",
+            chatTitle = "Tin nhắn",
+            chatEmpty = "Chưa có tin nhắn.",
             feedTitle = "Truyền file",
             feedEmpty = "Chưa có file nào. Chọn file để gửi sang máy kia.",
-            statusQueued = "Chờ gửi",
+            receivedTitle = "File đã nhận",
+            statusQueued = "Đang chờ",
             statusSending = "Đang gửi",
             statusReceiving = "Đang nhận",
             statusSent = "Đã gửi",
@@ -106,9 +113,10 @@ data class Strings(
             problemHostUnavailable = "Không tạo được kết nối Wi-Fi Direct. Kiểm tra kết nối và thử lại.",
             problemWifiDisabled = "Wi-Fi đang tắt. Hãy bật Wi-Fi rồi tạo lại mã QR.",
             problemWifiPermissionMissing = "Chưa có quyền thiết bị lân cận hoặc vị trí. Hãy cấp quyền trong cài đặt ứng dụng rồi thử lại.",
-            problemPeerUnreachable = "Không kết nối được với máy kia. Để hai máy gần nhau rồi thử lại.",
+            problemPeerUnreachable = "Không kết nối được. Để hai máy gần nhau và kiểm tra cả hai dùng cùng phiên bản ViShare.",
             problemPeerDisconnected = "Máy kia đã ngắt kết nối.",
             problemTransferFailed = "Truyền file thất bại. Kiểm tra kết nối rồi thử lại.",
+            problemSendBusy = "Đang gửi một file khác. Hãy đợi gửi xong.",
         )
 
         val en = Strings(
@@ -131,8 +139,11 @@ data class Strings(
             connectedWith = "Connected to",
             btnSendFile = "Choose a file",
             btnEndSession = "End session",
+            chatTitle = "Messages",
+            chatEmpty = "No messages yet.",
             feedTitle = "Transfers",
             feedEmpty = "No files yet. Choose a file to send to the other device.",
+            receivedTitle = "Received files",
             statusQueued = "Queued",
             statusSending = "Sending",
             statusReceiving = "Receiving",
@@ -152,9 +163,10 @@ data class Strings(
             problemHostUnavailable = "Could not start Wi-Fi Direct. Check the connection and try again.",
             problemWifiDisabled = "Wi-Fi is off. Turn it on and create the QR code again.",
             problemWifiPermissionMissing = "Nearby devices or location permission is missing. Grant it in app settings and try again.",
-            problemPeerUnreachable = "Could not reach the other device. Keep the phones close and try again.",
+            problemPeerUnreachable = "Could not connect. Keep the devices close and check that both use the same ViShare version.",
             problemPeerDisconnected = "The other device disconnected.",
             problemTransferFailed = "File transfer failed. Check the connection and try again.",
+            problemSendBusy = "Another file is being sent. Wait until it finishes.",
         )
     }
 }

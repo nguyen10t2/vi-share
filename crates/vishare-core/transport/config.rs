@@ -15,7 +15,7 @@ use crate::identity::EphemeralIdentity;
 pub const SERVER_NAME: &str = "vishare";
 
 /// ALPN bắt buộc cho QUIC (RFC 9001 §8.1).
-pub const ALPN: &[u8] = b"vishare/1";
+pub const ALPN: &[u8] = b"vishare/2";
 
 /// Subject alternative name của cert self-signed PoC.
 const CERT_SUBJECT_ALT_NAME: &str = "vishare.local";
@@ -83,7 +83,7 @@ pub fn client_config() -> Result<quinn::ClientConfig, TransportError> {
     Ok(config)
 }
 
-/// Server config từ identity ephemeral của session (cert riêng, ALPN `vishare/1`).
+/// Server config từ identity ephemeral của session (cert riêng, ALPN `vishare/2`).
 pub fn server_config_for(
     identity: &EphemeralIdentity,
 ) -> Result<quinn::ServerConfig, TransportError> {

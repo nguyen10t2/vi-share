@@ -170,7 +170,7 @@ rustls::ClientConfig (custom verifier) -> QuicClientConfig::try_from(...) -> qui
 
 **[Fact]** `QuicServerConfig`/`QuicClientConfig`: `TryFrom<rustls::...Config>`, error `NoInitialCipherSuite`; config phải bật TLS 1.3.
 
-**[Fact — RFC 9001 §8.1]** QUIC **MUST** dùng ALPN; rustls mặc định không gửi ALPN. **[Recommendation]** Đặt `alpn_protocols = [b"vishare/1"]` cho **cả hai** config. Sai ALPN → QUIC đóng với `no_application_protocol` (0x0178).
+**[Fact — RFC 9001 §8.1]** QUIC **MUST** dùng ALPN; rustls mặc định không gửi ALPN. Bản hiện tại dùng `alpn_protocols = [b"vishare/2"]` cho **cả hai** config; bản `vishare/1` cũ không tương thích. Sai ALPN → QUIC đóng với `no_application_protocol` (0x0178).
 
 **[Fact]** `endpoint.connect(addr, server_name)` vẫn cần `server_name` parse được (IP hoặc DNS name) — với custom verifier bỏ qua kiểm tên, truyền IP của A (hoặc hằng `"vishare"` dạng DNS) đều được; verifier quyết định kiểm gì.
 

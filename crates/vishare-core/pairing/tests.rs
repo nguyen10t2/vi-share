@@ -357,8 +357,8 @@ async fn paired_sessions_transfer_files() {
     let (_ep, host_conn, hsend, hrecv) = host.into_transfer().unwrap();
     let (_ep, client_conn, csend, crecv) = client.into_transfer().unwrap();
 
-    let host_control = Control::spawn(hsend, hrecv);
-    let client_control = Control::spawn(csend, crecv);
+    let host_control = Control::spawn(hsend, hrecv, host_conn.clone());
+    let client_control = Control::spawn(csend, crecv, client_conn.clone());
 
     let receiver = Receiver::start(host_conn, host_control, move |incoming| {
         Decision::Accept(Target::Path(dest.join(&incoming.filename)))
