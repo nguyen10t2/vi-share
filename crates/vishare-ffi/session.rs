@@ -151,6 +151,8 @@ pub struct CompletedInfo {
     pub filename: String,
     pub size: u64,
     pub blake3: String,
+    /// Thời gian truyền thực tế (ms), đo trong core sau khi nhận slot.
+    pub duration_ms: u64,
 }
 
 /// Mã mời + hạn còn lại — UI máy A hiện QR và báo hết hạn đúng lúc.
@@ -218,6 +220,7 @@ fn completed_info(file: Completed) -> CompletedInfo {
         filename: file.filename,
         size: file.size,
         blake3: hex(&file.blake3),
+        duration_ms: u64::try_from(file.duration.as_millis()).unwrap_or(u64::MAX),
     }
 }
 

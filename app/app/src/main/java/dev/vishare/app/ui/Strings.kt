@@ -36,6 +36,7 @@ data class Strings(
     // Feed truyền file
     val feedTitle: String,
     val feedEmpty: String,
+    val receivedTitle: String,
     val statusQueued: String,
     val statusSending: String,
     val statusReceiving: String,
@@ -92,6 +93,7 @@ data class Strings(
             chatEmpty = "Chưa có tin nhắn.",
             feedTitle = "Truyền file",
             feedEmpty = "Chưa có file nào. Chọn file để gửi sang máy kia.",
+            receivedTitle = "File đã nhận",
             statusQueued = "Đang chờ",
             statusSending = "Đang gửi",
             statusReceiving = "Đang nhận",
@@ -141,6 +143,7 @@ data class Strings(
             chatEmpty = "No messages yet.",
             feedTitle = "Transfers",
             feedEmpty = "No files yet. Choose a file to send to the other device.",
+            receivedTitle = "Received files",
             statusQueued = "Queued",
             statusSending = "Sending",
             statusReceiving = "Receiving",

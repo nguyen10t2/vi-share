@@ -528,6 +528,10 @@ internal fun sanitizeFileName(raw: String): String {
     return if (base.isEmpty() || base == "." || base == "..") "received.bin" else base
 }
 
+/** Tên file thật đã lưu — path MediaStore là tương đối (`ViShare/x`), API cũ là tuyệt đối. */
+internal fun fileNameFromPath(path: String): String =
+    path.substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
+
 /** Băng trong QR (Rust) → hằng số băng của Android. */
 @SuppressLint("InlinedApi") // hằng số băng được inline — giá trị chỉ dùng để gọi API 29+
 private fun BandFfi.toP2pBand(): Int = when (this) {

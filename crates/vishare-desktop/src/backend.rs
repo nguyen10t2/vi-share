@@ -59,7 +59,12 @@ pub enum Event {
     ChatSent(String),
     ChatReceived(String),
     ChatFailed(String),
-    Received(u64, PathBuf),
+    Received {
+        file_id: u64,
+        path: PathBuf,
+        size: u64,
+        duration: Duration,
+    },
     Error(String),
     Closed,
 }
@@ -391,7 +396,12 @@ async fn run_pairing(
                                 let _ = events.send(Event::Error(format!("Không thể xóa file tạm {}: {error}", temporary.display())));
                             }
                             tracing::info!(direction = "receive", stage = "completed", "transfer lifecycle");
-                            let _ = events.send(Event::Received(completed.file_id, destination));
+                            let _ = events.send(Event::Received {
+                                file_id: completed.file_id,
+                                path: destination,
+                                size: completed.size,
+                                duration: completed.duration,
+                            });
                     }
                 }
                 Some((file_id, Err(error))) => {
@@ -956,7 +966,7 @@ mod tests {
         };
         assert_eq!(id, file_id);
         assert!(
-            matches!(event(&client_events), Event::Received(_, path) if path == actual_destination)
+            matches!(event(&client_events), Event::Received { path, .. } if path == actual_destination)
         );
         assert!(matches!(event(&host_events), Event::Sent));
         assert_eq!(
@@ -1111,7 +1121,9 @@ mod tests {
             .await
             .unwrap();
         });
-        assert!(matches!(event(&events), Event::Received(4, path) if path == dir.join("4.txt")));
+        assert!(
+            matches!(event(&events), Event::Received { path, .. } if path == dir.join("4.txt"))
+        );
         assert_eq!(std::fs::read(dir.join("4.txt")).unwrap(), b"hello");
         host.command(Command::Close);
         assert!(matches!(event(&events), Event::Closed));

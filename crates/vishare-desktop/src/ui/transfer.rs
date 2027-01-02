@@ -1,7 +1,7 @@
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 
-use crate::ui::view_model::{Action, IncomingFile};
+use crate::ui::view_model::{Action, IncomingFile, ReceivedFile, format_bytes, format_duration};
 
 use super::{app::Desktop, style};
 
@@ -78,7 +78,56 @@ pub(super) fn view(s: &Desktop, k: &Kit) -> El {
     if s.vm.incoming.is_empty() && s.vm.sending.is_none() && s.vm.receiving.is_empty() {
         content = content.child(style::subtitle("Không có file đang chờ.", k));
     }
+    if !s.vm.received.is_empty() {
+        let mut received = style::panel(k).child(
+            text("FILE ĐÃ NHẬN")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        );
+        for file in &s.vm.received {
+            received = received.child(received_row(file, k));
+        }
+        content = content.child(received);
+    }
     k.scroll_bar(content)
+}
+
+fn received_row(file: &ReceivedFile, k: &Kit) -> El {
+    let path = file.path.clone();
+    row()
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(file.name.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(style::subtitle(
+                    format!(
+                        "{} · {}",
+                        format_bytes(file.size),
+                        format_duration(file.duration)
+                    ),
+                    k,
+                )),
+        )
+        .child(
+            IconButton::new(&rune_kit::glyphs::FOLDER)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Mở thư mục")
+                .on_press(move |s: &mut Desktop| {
+                    s.dispatch(Action::OpenReceivedFolder(path.clone()));
+                })
+                .build(k),
+        )
 }
 
 fn incoming_card(file: &IncomingFile, k: &Kit) -> El {
@@ -89,7 +138,10 @@ fn incoming_card(file: &IncomingFile, k: &Kit) -> El {
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base),
         )
-        .child(style::body(format!("{filename} · {size} bytes"), k))
+        .child(style::body(
+            format!("{filename} · {}", format_bytes(size)),
+            k,
+        ))
         .child(
             row()
                 .gap(8.0)

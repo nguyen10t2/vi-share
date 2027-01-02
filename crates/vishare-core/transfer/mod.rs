@@ -50,6 +50,8 @@ pub struct Completed {
     pub filename: String,
     pub size: u64,
     pub blake3: [u8; 32],
+    /// Thời gian truyền thực tế (không tính lúc chờ slot/quyết định).
+    pub duration: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,6 +392,7 @@ impl Sender {
 
         wait_for_decision(&mut responses).await?;
 
+        let started = std::time::Instant::now();
         self.control
             .send(&Msg::FileMetadata {
                 file_id,
@@ -458,6 +461,7 @@ impl Sender {
             filename,
             size,
             blake3: actual,
+            duration: started.elapsed(),
         })
     }
 }

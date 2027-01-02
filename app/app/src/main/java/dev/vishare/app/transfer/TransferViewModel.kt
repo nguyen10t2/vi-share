@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
@@ -57,9 +58,16 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
 
     private val sending = AtomicBoolean(false)
     private val nextKey = AtomicLong(0)
+    private val pruning = AtomicBoolean(false)
+    private val sessionLock = Any()
+
+    /** Tăng mỗi lần reset/phiên mới — snapshot/prune cũ không được ghi vào state mới. */
+    @Volatile
+    private var sessionGeneration = 0L
     private val accepting = ConcurrentHashMap.newKeySet<ULong>()
     private val pendingTargets = ConcurrentHashMap<ULong, TargetFd>()
     private val incomingKeys = ConcurrentHashMap<ULong, Long>()
+    private val receivedChecks = ConcurrentHashMap<Long, () -> Boolean>()
 
     /** Mục feed đang truyền — tách gửi/nhận để 2 chiều cùng lúc không gán nhầm tiến độ. */
     @Volatile
@@ -78,6 +86,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         runner.onPaired = { peer ->
             inviteExpiryJob?.cancel()
             inviteExpiryJob = null
+            resetSessionInternals()
             _state.update {
                 it.copy(
                     phase = Phase.Connected,
@@ -85,6 +94,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                     invite = null,
                     inviteExpired = false,
                     problem = null,
+                    receivedFiles = emptyList(),
                 )
             }
             startSnapshotPolling()
@@ -216,11 +226,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         inviteExpiryJob?.cancel()
         inviteExpiryJob = null
         activeSendKey = null
-        receiveSamples.clear()
-        pendingTargets.values.forEach { runCatching(it::discard) }
-        pendingTargets.clear()
-        accepting.clear()
-        incomingKeys.clear()
+        resetSessionInternals()
         runner.reset()
         TransferForegroundService.stop(getApplication())
         _state.update { TransferUiState() }
@@ -280,11 +286,7 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         inviteExpiryJob?.cancel()
         inviteExpiryJob = null
         activeSendKey = null
-        receiveSamples.clear()
-        pendingTargets.values.forEach { runCatching(it::discard) }
-        pendingTargets.clear()
-        accepting.clear()
-        incomingKeys.clear()
+        resetSessionInternals()
         runner.reset()
         TransferForegroundService.stop(getApplication())
         _state.update {
@@ -299,9 +301,32 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
                 transfers = it.transfers.map { item ->
                     if (item.isActive) item.copy(status = TransferStatus.Failed) else item
                 },
+                receivedFiles = emptyList(),
             )
         }
     }
+
+    /** Chốt generation mới + dọn map của phiên cũ trong cùng lock với snapshot/prune. */
+    private fun resetSessionInternals(): Long = synchronized(sessionLock) {
+        sessionGeneration += 1
+        receiveSamples.clear()
+        receivedChecks.clear()
+        pendingTargets.values.forEach { runCatching(it::discard) }
+        pendingTargets.clear()
+        accepting.clear()
+        incomingKeys.clear()
+        sessionGeneration
+    }
+
+    private inline fun ifActive(generation: Long, block: () -> Unit): Boolean =
+        synchronized(sessionLock) {
+            if (sessionGeneration != generation) {
+                false
+            } else {
+                block()
+                true
+            }
+        }
 
     private fun queryName(uri: Uri): String =
         app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -320,85 +345,197 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
      */
     private fun startSnapshotPolling() {
         pollJob?.cancel()
+        val generation = sessionGeneration
         pollJob = viewModelScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                runner.snapshot()?.let(::applySnapshot)
-                runner.drainChat().takeIf { it.isNotEmpty() }?.let(::applyChatMessages)
+            var lastReceivedCheckAt: Long? = null
+            while (isActive && sessionGeneration == generation) {
+                runner.snapshot()?.let { applySnapshot(it, generation) }
+                if (sessionGeneration != generation) break
+                runner.drainChat().takeIf { it.isNotEmpty() }?.let { applyChatMessages(it, generation) }
+                val now = SystemClock.elapsedRealtime()
+                if (lastReceivedCheckAt == null ||
+                    now - lastReceivedCheckAt >= RECEIVED_CHECK_INTERVAL_MS
+                ) {
+                    lastReceivedCheckAt = now
+                    if (_state.value.receivedFiles.isNotEmpty()) {
+                        schedulePruneReceived(generation)
+                    }
+                }
                 delay(POLL_INTERVAL_MS)
             }
         }
     }
 
-    private fun applySnapshot(snap: SessionState) {
+    /** Kiểm tra file đã nhận ở coroutine riêng — không chặn nhịp poll 300ms. */
+    private fun schedulePruneReceived(generation: Long) {
+        if (!pruning.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                pruneReceived(generation)
+            } finally {
+                pruning.set(false)
+            }
+        }
+    }
+
+    /** File đã nhận bị xoá khỏi thư mục → bỏ khỏi box file đã nhận. */
+    private fun pruneReceived(generation: Long) {
+        val checks = synchronized(sessionLock) {
+            if (sessionGeneration != generation) return
+            _state.value.receivedFiles.mapNotNull { file ->
+                receivedChecks[file.key]?.let { file.key to it }
+            }
+        }
+        if (checks.isEmpty()) return
+        val missing = checks.filter { entry -> !entry.second() }.map { it.first }
+        if (missing.isEmpty()) return
+        ifActive(generation) {
+            missing.forEach(receivedChecks::remove)
+            _state.update { state ->
+                state.copy(receivedFiles = state.receivedFiles.filterNot { it.key in missing })
+            }
+        }
+    }
+
+    private fun applySnapshot(snap: SessionState, generation: Long) {
+        if (sessionGeneration != generation) return
         val incoming = snap.incoming
         // Tự động nhận: phiên do người dùng mở + đối phương quét QR tại chỗ → không hỏi lại.
-        if (incoming != null && accepting.add(incoming.fileId)) {
-            val key = nextKey.incrementAndGet()
-            incomingKeys[incoming.fileId] = key
-            _state.update {
-                it.copy(
-                    transfers = it.transfers + TransferItem(
-                        key, incoming.filename, incoming.size.toLong(),
-                        outgoing = false, status = TransferStatus.Queued,
-                    )
-                )
+        if (incoming != null) {
+            var incomingKey: Long? = null
+            ifActive(generation) {
+                if (accepting.add(incoming.fileId)) {
+                    val key = nextKey.incrementAndGet()
+                    incomingKeys[incoming.fileId] = key
+                    incomingKey = key
+                    _state.update {
+                        it.copy(
+                            transfers = it.transfers + TransferItem(
+                                key, incoming.filename, incoming.size.toLong(),
+                                outgoing = false, status = TransferStatus.Queued,
+                            )
+                        )
+                    }
+                }
             }
-            accept(incoming.fileId, incoming.filename)
+            if (sessionGeneration != generation) return
+            incomingKey?.let { accept(incoming.fileId, incoming.filename, generation) }
         }
         // Kết quả trước lỗi: Rust drain cả hai trong 1 snapshot, không được nuốt file đã xong.
         snap.completed.forEach { d ->
-            val key = incomingKeys.remove(d.fileId)
-            val target = pendingTargets.remove(d.fileId)
-            accepting.remove(d.fileId)
-            receiveSamples.remove(d.fileId)
+            var key: Long? = null
+            var target: TargetFd? = null
+            val active = ifActive(generation) {
+                key = incomingKeys.remove(d.fileId)
+                target = pendingTargets.remove(d.fileId)
+                accepting.remove(d.fileId)
+                receiveSamples.remove(d.fileId)
+            }
+            if (!active) return
+            val foundKey = key
+            val foundTarget = target
             try {
-                checkNotNull(target) { "Không tìm thấy file đích" }
-                target.commit()
-                val path = target.path()
-                if (key != null) {
-                    updateItem(key) {
-                        it.copy(status = TransferStatus.Done, name = d.filename, size = d.size.toLong(), savedPath = path)
+                val savedTarget = checkNotNull(foundTarget) { "Không tìm thấy file đích" }
+                savedTarget.commit()
+                val path = savedTarget.path()
+                if (foundKey != null) {
+                    val name = fileNameFromPath(path)
+                    val durationMs = d.durationMs.toLong().coerceAtLeast(0L)
+                    updateItem(foundKey, generation) {
+                        it.copy(
+                            status = TransferStatus.Done,
+                            name = name,
+                            size = d.size.toLong(),
+                            savedPath = path,
+                        )
                     }
+                    addReceived(
+                        generation,
+                        foundKey,
+                        ReceivedFile(foundKey, name, d.size.toLong(), durationMs),
+                        savedTarget.exists,
+                    )
                 }
             } catch (error: Exception) {
-                if (key != null) updateItem(key) {
-                    it.copy(status = TransferStatus.Failed, error = error.message)
+                if (foundKey != null) {
+                    updateItem(foundKey, generation) {
+                        it.copy(status = TransferStatus.Failed, error = error.message)
+                    }
                 }
-                reportProblem(Problem(ProblemKind.TransferFailed, error.message))
+                if (sessionGeneration == generation) {
+                    reportProblem(Problem(ProblemKind.TransferFailed, error.message))
+                }
             }
         }
         snap.receiveErrors.forEach { failure ->
-            val key = incomingKeys.remove(failure.fileId)
-            pendingTargets.remove(failure.fileId)?.let { runCatching(it::discard) }
-            accepting.remove(failure.fileId)
-            receiveSamples.remove(failure.fileId)
-            if (key != null) updateItem(key) {
-                it.copy(status = TransferStatus.Failed, error = failure.message)
+            var key: Long? = null
+            var target: TargetFd? = null
+            val active = ifActive(generation) {
+                key = incomingKeys.remove(failure.fileId)
+                target = pendingTargets.remove(failure.fileId)
+                accepting.remove(failure.fileId)
+                receiveSamples.remove(failure.fileId)
             }
-            reportProblem(Problem(ProblemKind.TransferFailed, failure.message))
+            if (!active) return
+            target?.let { runCatching(it::discard) }
+            val foundKey = key
+            if (foundKey != null) {
+                updateItem(foundKey, generation) {
+                    it.copy(status = TransferStatus.Failed, error = failure.message)
+                }
+            }
+            if (sessionGeneration == generation) {
+                reportProblem(Problem(ProblemKind.TransferFailed, failure.message))
+            }
         }
         snap.error?.let { error ->
-            reportProblem(Problem(ProblemKind.TransferFailed, error))
+            if (sessionGeneration == generation) {
+                reportProblem(Problem(ProblemKind.TransferFailed, error))
+            }
         }
         // Máy kia ngắt kết nối: không được giả vờ vẫn "Đã kết nối".
         if (snap.phase == SessionPhaseFfi.DISCONNECTED) {
-            reportProblem(Problem(ProblemKind.PeerDisconnected))
+            if (sessionGeneration == generation) {
+                reportProblem(Problem(ProblemKind.PeerDisconnected))
+            }
             return
         }
-        snap.progress?.takeIf { it.sending && it.total > 0u }?.let(::applyProgress)
-        snap.receiveProgress.forEach(::applyReceiveProgress)
+        snap.progress?.takeIf { it.sending && it.total > 0u }
+            ?.let { applyProgress(it, generation) }
+        snap.receiveProgress.forEach { applyReceiveProgress(it, generation) }
     }
 
-    private fun applyChatMessages(messages: List<String>) {
-        _state.update { state ->
-            state.copy(chatMessages = (state.chatMessages + messages).takeLast(CHAT_HISTORY_LIMIT))
+    private fun addReceived(
+        generation: Long,
+        key: Long,
+        file: ReceivedFile,
+        exists: () -> Boolean,
+    ) {
+        ifActive(generation) {
+            receivedChecks[key] = exists
+            _state.update { state ->
+                val files = (state.receivedFiles + file).takeLast(RECEIVED_HISTORY_LIMIT)
+                val kept = files.mapTo(HashSet()) { it.key }
+                receivedChecks.keys.toList().filterNot { it in kept }.forEach(receivedChecks::remove)
+                state.copy(receivedFiles = files)
+            }
         }
     }
 
-    private fun applyProgress(progress: ProgressInfo) {
+    private fun applyChatMessages(messages: List<String>, generation: Long) {
+        _state.update { state ->
+            if (sessionGeneration != generation) {
+                state
+            } else {
+                state.copy(chatMessages = (state.chatMessages + messages).takeLast(CHAT_HISTORY_LIMIT))
+            }
+        }
+    }
+
+    private fun applyProgress(progress: ProgressInfo, generation: Long) {
         val key = activeSendKey
         if (key == null) return
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val done = progress.sent.toLong()
         val lastBytes = lastSent
         val lastAt = lastSentAt
@@ -407,18 +544,23 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
         } else 0L
         lastSent = done
         lastSentAt = now
-        updateItem(key) { it.copy(sent = done, size = progress.total.toLong(), speedBytesPerSec = speed) }
+        updateItem(key, generation) {
+            it.copy(sent = done, size = progress.total.toLong(), speedBytesPerSec = speed)
+        }
     }
 
-    private fun applyReceiveProgress(progress: ReceiveProgressInfo) {
+    private fun applyReceiveProgress(progress: ReceiveProgressInfo, generation: Long) {
         val key = incomingKeys[progress.fileId] ?: return
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val done = progress.sent.toLong()
-        val previous = receiveSamples.put(progress.fileId, done to now)
+        var previous: Pair<Long, Long>? = null
+        if (!ifActive(generation) { previous = receiveSamples.put(progress.fileId, done to now) }) {
+            return
+        }
         val speed = if (previous != null && now > previous.second && done >= previous.first) {
             (done - previous.first) * 1000 / (now - previous.second)
         } else 0L
-        updateItem(key) {
+        updateItem(key, generation) {
             it.copy(
                 sent = done,
                 size = progress.total.toLong(),
@@ -427,37 +569,64 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app), T
             )
         }
     }
+
     /** Mở file đích rồi bàn fd cho Rust; commit/discard khi xong hoặc huỷ. */
-    private fun accept(fileId: ULong, name: String) {
+    private fun accept(fileId: ULong, name: String, generation: Long) {
         viewModelScope.launch(Dispatchers.IO) {
+            if (sessionGeneration != generation) return@launch
             val target = try {
                 runner.prepareTarget(name)
             } catch (error: Exception) {
+                if (sessionGeneration != generation) return@launch
                 runner.rejectRequest(fileId, RejectReasonFfi.UNSUPPORTED)
-                val key = incomingKeys.remove(fileId)
-                accepting.remove(fileId)
-                if (key != null) updateItem(key) { it.copy(status = TransferStatus.Failed) }
-                reportProblem(Problem(ProblemKind.TransferFailed, error.message))
+                ifActive(generation) {
+                    val key = incomingKeys.remove(fileId)
+                    accepting.remove(fileId)
+                    if (key != null) updateItem(key, generation) { it.copy(status = TransferStatus.Failed) }
+                }
+                if (sessionGeneration == generation) {
+                    reportProblem(Problem(ProblemKind.TransferFailed, error.message))
+                }
                 return@launch
             }
-            pendingTargets[fileId] = target
-            if (!runner.acceptRequest(fileId, target.fd)) {
-                pendingTargets.remove(fileId)?.discard()
+            if (sessionGeneration != generation) {
+                runCatching(target::discard)
+                return@launch
+            }
+            val registered = ifActive(generation) { pendingTargets[fileId] = target }
+            if (!registered) {
+                runCatching(target::discard)
+                return@launch
+            }
+            if (sessionGeneration != generation) return@launch
+            if (runner.acceptRequest(fileId, target.fd)) return@launch
+            val failed = ifActive(generation) {
+                pendingTargets.remove(fileId)?.let { runCatching(it::discard) }
                 val key = incomingKeys.remove(fileId)
                 accepting.remove(fileId)
-                if (key != null) updateItem(key) { it.copy(status = TransferStatus.Failed) }
+                if (key != null) updateItem(key, generation) { it.copy(status = TransferStatus.Failed) }
+            }
+            if (failed && sessionGeneration == generation) {
                 reportProblem(Problem(ProblemKind.TransferFailed))
             }
         }
     }
 
-    private fun updateItem(key: Long, transform: (TransferItem) -> TransferItem) {
-        _state.update { s -> s.copy(transfers = s.transfers.map { if (it.key == key) transform(it) else it }) }
+    private fun updateItem(key: Long, generation: Long, transform: (TransferItem) -> TransferItem) {
+        _state.update { s ->
+            if (sessionGeneration != generation) {
+                s
+            } else {
+                s.copy(transfers = s.transfers.map { if (it.key == key) transform(it) else it })
+            }
+        }
     }
 
     private companion object {
         const val POLL_INTERVAL_MS = 300L
+        const val RECEIVED_CHECK_INTERVAL_MS = 1_000L
         const val CHAT_HISTORY_LIMIT = 50
+        const val RECEIVED_HISTORY_LIMIT = 50
 
         // Tự thử lại khi QR không tới (channel P2P chết / hệ thống dọn nhóm).
         const val HOST_RETRY_MAX = 3

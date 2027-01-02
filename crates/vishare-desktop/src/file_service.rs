@@ -1,4 +1,8 @@
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 
 pub(crate) fn receive_destination(
     downloads: Option<PathBuf>,
@@ -62,6 +66,67 @@ pub(crate) fn receive_destination(
     Ok(directory.join(name))
 }
 
+pub(crate) fn missing_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter(|path| !path.try_exists().unwrap_or(true))
+        .cloned()
+        .collect()
+}
+
+/// Chờ tiến trình mở thư mục kết thúc — gọi từ thread nền, không gọi trên UI thread.
+pub(crate) fn open_containing_folder(file: &Path) -> io::Result<()> {
+    let folder = file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut command = {
+        #[cfg(target_os = "linux")]
+        {
+            let mut command = Command::new("xdg-open");
+            command.arg(folder);
+            command
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = Command::new("open");
+            command.arg(folder);
+            command
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut command = Command::new("explorer");
+            command.arg(folder);
+            command
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Không hỗ trợ mở thư mục trên hệ điều hành này",
+            ));
+        }
+    };
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    // explorer trả exit code không đáng tin cậy; Linux/macOS báo lỗi qua status.
+    #[cfg(not(target_os = "windows"))]
+    if !status.success() {
+        let code = status
+            .code()
+            .map_or_else(|| "không rõ".to_owned(), |code| code.to_string());
+        return Err(io::Error::other(format!(
+            "Lệnh mở thư mục thoát với mã {code}"
+        )));
+    }
+    #[cfg(target_os = "windows")]
+    let _ = status;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +156,14 @@ mod tests {
         let blocked = root.join("blocked");
         std::fs::write(&blocked, b"x").unwrap();
         assert!(receive_destination(Some(blocked), "a.txt").is_err());
+        let existing = root.join("vi-share/a.txt");
+        std::fs::write(&existing, b"x").unwrap();
+        assert!(missing_paths(std::slice::from_ref(&existing)).is_empty());
+        std::fs::remove_file(&existing).unwrap();
+        assert_eq!(
+            missing_paths(std::slice::from_ref(&existing)),
+            vec![existing]
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

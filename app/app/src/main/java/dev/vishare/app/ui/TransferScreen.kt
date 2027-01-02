@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Error
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -80,6 +81,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import dev.vishare.app.transfer.Phase
 import dev.vishare.app.transfer.Problem
 import dev.vishare.app.transfer.ProblemKind
+import dev.vishare.app.transfer.ReceivedFile
 import dev.vishare.app.transfer.TransferActions
 import dev.vishare.app.transfer.TransferItem
 import dev.vishare.app.transfer.TransferStatus
@@ -159,6 +161,10 @@ fun TransferScreen(
                     }
                     Spacer(Modifier.height(24.dp))
                     FeedSection(state, strings)
+                    if (state.phase == Phase.Connected && state.receivedFiles.isNotEmpty()) {
+                        Spacer(Modifier.height(20.dp))
+                        ReceivedSection(state.receivedFiles, strings)
+                    }
                     Spacer(Modifier.height(120.dp)) // chừa chỗ cho đảo nổi
                 }
             }
@@ -450,7 +456,6 @@ private fun FeedSection(state: TransferUiState, strings: Strings) {
 
 @Composable
 private fun TransferRow(item: TransferItem, strings: Strings) {
-    val context = LocalContext.current
     val statusText = when (item.status) {
         TransferStatus.Queued -> strings.statusQueued
         TransferStatus.Sending -> strings.statusSending
@@ -509,15 +514,59 @@ private fun TransferRow(item: TransferItem, strings: Strings) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (item.status == TransferStatus.Done && item.savedPath != null) {
-                TextButton(onClick = { openDownloads(context) }) { Text(strings.btnOpenFolder) }
-            }
             if (item.status == TransferStatus.Failed && item.error != null) {
                 Text(
                     item.error,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+        }
+    }
+}
+
+// ── File đã nhận trong phiên ───────────────────────────────────────────────
+
+@Composable
+private fun ReceivedSection(files: List<ReceivedFile>, strings: Strings) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            strings.receivedTitle,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        files.asReversed().forEach { file ->
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            file.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${formatSize(file.size)} · ${formatDuration(file.durationMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { openDownloads(context) }) {
+                        Icon(
+                            Icons.Outlined.FolderOpen,
+                            contentDescription = strings.btnOpenFolder,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
         }
     }

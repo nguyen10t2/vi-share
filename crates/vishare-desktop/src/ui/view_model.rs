@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use vishare_core::transfer::TransferProgress;
@@ -10,6 +10,7 @@ use vishare_core::transfer::TransferProgress;
 use crate::backend::{Command, Event};
 
 const CHAT_HISTORY_LIMIT: usize = 200;
+const RECEIVED_HISTORY_LIMIT: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -109,6 +110,14 @@ pub struct ChatMessage {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub duration: Duration,
+}
+
 pub struct ActiveProgress {
     source: TransferProgress,
     previous: Option<(u64, Instant)>,
@@ -175,16 +184,19 @@ impl ActiveProgress {
         if self.filename.is_empty() {
             return "Đang chuẩn bị…".into();
         }
+        let sent = format_bytes(self.bytes);
+        let speed = format_bytes(self.speed);
         if self.total == 0 {
             return format!(
-                "{} · {} bytes · Không rõ tổng kích thước · {} bytes/s",
-                self.filename, self.bytes, self.speed
+                "{} · {sent} · Không rõ tổng kích thước · {speed}/s",
+                self.filename
             );
         }
         let percent = ((self.bytes as u128 * 100 / self.total as u128).min(100)) as u64;
         format!(
-            "{} · {} / {} bytes · {}% · {} bytes/s",
-            self.filename, self.bytes, self.total, percent, self.speed
+            "{} · {sent} / {} · {percent}% · {speed}/s",
+            self.filename,
+            format_bytes(self.total)
         )
     }
 }
@@ -210,6 +222,7 @@ pub enum Action {
     SendChat(String),
     FilePickerFailed(String),
     StartFailed(String),
+    OpenReceivedFolder(PathBuf),
 }
 
 pub enum Effect {
@@ -217,6 +230,7 @@ pub enum Effect {
     Connect(String),
     Backend(Command),
     PrepareReceive { id: u64, filename: String },
+    OpenFolder(PathBuf),
 }
 
 #[derive(Default)]
@@ -226,7 +240,9 @@ pub struct ViewModel {
     pub incoming: Vec<IncomingFile>,
     pub sending: Option<ActiveProgress>,
     pub receiving: Vec<(u64, ActiveProgress)>,
+    pub received: Vec<ReceivedFile>,
     pub chat: VecDeque<ChatMessage>,
+    pub chat_unread: bool,
     pub chat_sending: bool,
     pub notice: Notice,
 }
@@ -243,6 +259,9 @@ impl ViewModel {
         match action {
             Action::Navigate(page) => {
                 self.page = page;
+                if page == Page::Chat {
+                    self.chat_unread = false;
+                }
                 Vec::new()
             }
             Action::HostLan(text) => match lan_address(&text) {
@@ -267,6 +286,7 @@ impl ViewModel {
                     return Vec::new();
                 }
                 self.session = SessionPhase::Connecting;
+                self.received.clear();
                 self.notice = Notice::info("Đang kết nối…");
                 vec![Effect::Connect(payload.to_owned())]
             }
@@ -344,12 +364,17 @@ impl ViewModel {
                 self.start_failed(error);
                 Vec::new()
             }
+            Action::OpenReceivedFolder(path) => vec![Effect::OpenFolder(path)],
         }
     }
 
     pub fn start_failed(&mut self, error: String) {
         self.session = SessionPhase::Disconnected;
         self.notice = Notice::error(format!("Lỗi: {error}"));
+    }
+
+    pub fn open_folder_failed(&mut self, error: String) {
+        self.notice = Notice::error(format!("Không thể mở thư mục: {error}"));
     }
 
     pub fn backend_event(&mut self, event: Event) {
@@ -401,13 +426,45 @@ impl ViewModel {
                 self.push_chat(true, text);
                 self.notice = Notice::info("Đã gửi; chưa có xác nhận nhận tin");
             }
-            Event::ChatReceived(text) => self.push_chat(false, text),
+            Event::ChatReceived(text) => {
+                self.chat_unread |= self.page != Page::Chat;
+                self.push_chat(false, text);
+            }
             Event::ChatFailed(error) => {
                 self.chat_sending = false;
                 self.notice = Notice::error(format!("Lỗi chat: {error}"));
             }
-            Event::Received(file_id, path) => {
-                self.receiving.retain(|(id, _)| *id != file_id);
+            Event::Received {
+                file_id,
+                path,
+                size,
+                duration,
+            } => {
+                let progress = self
+                    .receiving
+                    .iter()
+                    .position(|(id, _)| *id == file_id)
+                    .map(|index| self.receiving.remove(index).1);
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        progress
+                            .as_ref()
+                            .filter(|progress| !progress.filename.is_empty())
+                            .map(|progress| progress.filename.clone())
+                    })
+                    .unwrap_or_else(|| path.display().to_string());
+                if self.received.len() == RECEIVED_HISTORY_LIMIT {
+                    self.received.remove(0);
+                }
+                self.received.push(ReceivedFile {
+                    path: path.clone(),
+                    name,
+                    size,
+                    duration,
+                });
                 self.notice = Notice::success(format!("Đã nhận file: {}", path.display()));
             }
             Event::Error(error) => self.notice = Notice::error(format!("Lỗi: {error}")),
@@ -416,7 +473,9 @@ impl ViewModel {
                 self.incoming.clear();
                 self.sending = None;
                 self.receiving.clear();
+                self.received.clear();
                 self.chat.clear();
+                self.chat_unread = false;
                 self.chat_sending = false;
                 if self.notice.kind != NoticeKind::Error {
                     self.notice = Notice::info("Đã đóng kết nối");
@@ -437,8 +496,19 @@ impl ViewModel {
         self.sending.is_some() || !self.receiving.is_empty()
     }
 
+    pub fn remove_received_paths(&mut self, missing: &[PathBuf]) -> bool {
+        if missing.is_empty() {
+            return false;
+        }
+        let before = self.received.len();
+        self.received
+            .retain(|file| !missing.iter().any(|path| path == &file.path));
+        self.received.len() != before
+    }
+
     fn start_host(&mut self, address: SocketAddr) -> Vec<Effect> {
         self.session = SessionPhase::StartingHost;
+        self.received.clear();
         self.notice = Notice::info("Đang tạo lời mời…");
         vec![Effect::StartHost(address)]
     }
@@ -472,6 +542,49 @@ fn validate_cli_address(addr: SocketAddr) -> Result<SocketAddr, String> {
         );
     }
     Ok(addr)
+}
+
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    const GB: u64 = MB * 1024;
+    if bytes < KB {
+        return format!("{bytes} bytes");
+    }
+    let (value, unit) = if bytes < MB {
+        (bytes as f64 / KB as f64, "KB")
+    } else if bytes < GB {
+        (bytes as f64 / MB as f64, "MB")
+    } else {
+        (bytes as f64 / GB as f64, "GB")
+    };
+    format!("{} {unit}", trim_decimal(format!("{value:.3}")))
+}
+
+pub(crate) fn format_duration(duration: Duration) -> String {
+    if duration.as_secs() < 1 {
+        return format!("{} ms", duration.as_millis());
+    }
+    if duration.as_secs() < 60 {
+        return format!(
+            "{} giây",
+            trim_decimal(format!("{:.2}", duration.as_secs_f64()))
+        );
+    }
+    let seconds = duration.as_secs();
+    format!("{} phút {} giây", seconds / 60, seconds % 60)
+}
+
+fn trim_decimal(mut value: String) -> String {
+    if value.contains('.') {
+        while value.ends_with('0') {
+            value.pop();
+        }
+        if value.ends_with('.') {
+            value.pop();
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -535,6 +648,24 @@ mod tests {
     }
 
     #[test]
+    fn incoming_chat_marks_tab_unread_until_chat_is_opened() {
+        let mut vm = ViewModel::new();
+        vm.backend_event(Event::ChatReceived("giữ  khoảng\ttrắng ".into()));
+        assert_eq!(vm.chat.back().unwrap().text, "giữ  khoảng\ttrắng ");
+        vm.backend_event(Event::ChatReceived("Xin chào".into()));
+        assert!(vm.chat_unread);
+
+        vm.dispatch(Action::Navigate(Page::Chat));
+        assert!(!vm.chat_unread);
+        vm.backend_event(Event::ChatReceived("Đang xem chat".into()));
+        assert!(!vm.chat_unread);
+
+        vm.dispatch(Action::Navigate(Page::Transfer));
+        vm.backend_event(Event::ChatReceived("Tin mới".into()));
+        assert!(vm.chat_unread);
+    }
+
+    #[test]
     fn multiple_receive_progresses_and_chat_history_remain_independent() {
         let mut vm = ViewModel::new();
         for id in 1..=2 {
@@ -559,5 +690,86 @@ mod tests {
         assert!(validate_cli_address("127.0.0.1:1234".parse().unwrap()).is_ok());
         assert!(validate_cli_address("0.0.0.0:1234".parse().unwrap()).is_err());
         assert!(validate_cli_address("224.0.0.1:1234".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn bytes_use_binary_units_with_up_to_three_decimals() {
+        assert_eq!(format_bytes(0), "0 bytes");
+        assert_eq!(format_bytes(1023), "1023 bytes");
+        assert_eq!(format_bytes(1024), "1 KB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1234), "1.205 KB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 / 2), "1.5 MB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
+        assert_eq!(format_duration(Duration::from_millis(250)), "250 ms");
+        assert_eq!(format_duration(Duration::from_millis(1250)), "1.25 giây");
+        assert_eq!(format_duration(Duration::from_secs(65)), "1 phút 5 giây");
+    }
+
+    #[test]
+    fn received_files_are_session_scoped_and_pruned_when_deleted() {
+        let dir = std::env::temp_dir().join(format!(
+            "vishare-received-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"hello").unwrap();
+        let mut vm = ViewModel::new();
+        let progress = TransferProgress::default();
+        progress.begin("a.bin", 5);
+        vm.backend_event(Event::Accepted(1, progress));
+        vm.backend_event(Event::Received {
+            file_id: 1,
+            path: path.clone(),
+            size: 5,
+            duration: Duration::from_millis(1250),
+        });
+        assert_eq!(vm.received.len(), 1);
+        assert_eq!(vm.received[0].name, "a.bin");
+        assert_eq!(vm.received[0].size, 5);
+        assert_eq!(vm.received[0].duration, Duration::from_millis(1250));
+        assert_eq!(vm.received[0].path, path);
+        assert!(crate::file_service::missing_paths(std::slice::from_ref(&path)).is_empty());
+        std::fs::remove_file(&path).unwrap();
+        let missing = crate::file_service::missing_paths(std::slice::from_ref(&path));
+        assert_eq!(missing, vec![path]);
+        assert!(vm.remove_received_paths(&missing));
+        assert!(vm.received.is_empty());
+
+        let other = dir.join("b.bin");
+        std::fs::write(&other, b"x").unwrap();
+        let progress = TransferProgress::default();
+        progress.begin("b.bin", 1);
+        vm.backend_event(Event::Accepted(2, progress));
+        vm.backend_event(Event::Received {
+            file_id: 2,
+            path: other,
+            size: 1,
+            duration: Duration::ZERO,
+        });
+        assert_eq!(vm.received.len(), 1);
+        vm.backend_event(Event::Closed);
+        assert!(vm.received.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn received_history_is_capped() {
+        let mut vm = ViewModel::new();
+        for id in 0..RECEIVED_HISTORY_LIMIT + 5 {
+            vm.backend_event(Event::Received {
+                file_id: id as u64,
+                path: PathBuf::from(format!("{id}.bin")),
+                size: 1,
+                duration: Duration::ZERO,
+            });
+        }
+        assert_eq!(vm.received.len(), RECEIVED_HISTORY_LIMIT);
+        assert_eq!(vm.received[0].name, "5.bin");
     }
 }

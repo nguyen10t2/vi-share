@@ -31,4 +31,11 @@ class FileNameSanitizeTest {
         assertEquals("evilname.txt", sanitizeFileName("evil\u0000name.txt"))
         assertEquals("file.txt", sanitizeFileName("file.txt "))
     }
+
+    @Test
+    fun saved_path_keeps_actual_file_name() {
+        assertEquals("big (2).bin", fileNameFromPath("ViShare/big (2).bin"))
+        assertEquals("big (2).bin", fileNameFromPath("/storage/emulated/0/Download/ViShare/big (2).bin"))
+        assertEquals("plain.bin", fileNameFromPath("plain.bin"))
+    }
 }

@@ -624,7 +624,10 @@ async fn transfers_zero_one_and_one_megabyte_files() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(sent, received);
+        assert_eq!(sent.file_id, received.file_id);
+        assert_eq!(sent.filename, received.filename);
+        assert_eq!(sent.size, received.size);
+        assert_eq!(sent.blake3, received.blake3);
         assert_eq!(received.size, bytes.len() as u64);
         assert_eq!(fs::read(destination.join(name)).unwrap(), *bytes);
     }

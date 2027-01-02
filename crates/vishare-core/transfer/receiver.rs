@@ -419,10 +419,11 @@ async fn receive_after_accept(
         if cancel.load(Ordering::Relaxed) {
             return Err(TransferError::Cancelled);
         }
+        let started = std::time::Instant::now();
         progress.mark_active();
         control.send(&Msg::TransferAccept { file_id }).await?;
 
-        receive_one(
+        let mut completed = receive_one(
             Arc::clone(&control),
             incoming,
             meta_rx,
@@ -431,7 +432,9 @@ async fn receive_after_accept(
             target,
             progress,
         )
-        .await
+        .await?;
+        completed.duration = started.elapsed();
+        Ok(completed)
     }
     .await;
     if result.is_err() {
@@ -575,6 +578,7 @@ async fn receive_one(
         filename: incoming.filename,
         size: incoming.size,
         blake3: actual,
+        duration: Duration::ZERO,
     })
 }
 

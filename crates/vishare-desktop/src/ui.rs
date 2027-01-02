@@ -54,7 +54,7 @@ fn view(s: &Desktop, cx: &mut Cx<Desktop>) -> El {
                     Page::Chat,
                     "Chat",
                     &rune_theme_opencode::icons::COMMENT,
-                    false,
+                    s.vm.chat_unread,
                     k,
                 )),
         );
@@ -70,29 +70,39 @@ fn view(s: &Desktop, cx: &mut Cx<Desktop>) -> El {
         .min_w(0.0)
         .h_full()
         .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .padding(16.0)
-                .child(
-                    el().size(7.0, 7.0)
-                        .radius(4.0)
-                        .fill(style::notice_color(s.vm.notice.kind, k)),
-                )
-                .child(
-                    text(s.vm.notice.message.clone())
-                        .font(k.ty.ui)
-                        .color(style::notice_color(s.vm.notice.kind, k))
-                        .truncate(),
-                ),
+            row().w_full().px(28.0).pt(16.0).child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .px(14.0)
+                    .py(10.0)
+                    .radius(10.0)
+                    .fill(k.c.layer_02)
+                    .border(1.0, k.c.border_muted)
+                    .shadow(2.0, 10.0, k.c.black.alpha(0.35))
+                    .child(
+                        el().size(7.0, 7.0)
+                            .radius(4.0)
+                            .fill(style::notice_color(s.vm.notice.kind, k)),
+                    )
+                    .child(
+                        text(s.vm.notice.message.clone())
+                            .font(k.ty.ui)
+                            .color(style::notice_color(s.vm.notice.kind, k))
+                            .text_shadow(0.0, 1.0, 3.0, k.c.black.alpha(0.75))
+                            .truncate(),
+                    ),
+            ),
         )
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .padding(28.0)
+                .px(28.0)
+                .pb(28.0)
+                .pt(16.0)
                 .child(page),
         );
     row()

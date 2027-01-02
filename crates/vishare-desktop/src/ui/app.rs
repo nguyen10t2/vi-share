@@ -14,7 +14,7 @@ use crate::{
     file_service,
 };
 
-use super::view_model::{Action, Effect, ViewModel};
+use super::view_model::{Action, Effect, Page, ViewModel};
 
 enum Start {
     Host(SocketAddr),
@@ -35,9 +35,15 @@ enum AppEvent {
         id: u64,
         result: Result<PathBuf, String>,
     },
+    ReceivedChecked {
+        generation: u64,
+        missing: Vec<PathBuf>,
+    },
+    FolderOpened(Result<(), String>),
 }
 
 type PendingEvents = Arc<Mutex<VecDeque<AppEvent>>>;
+const RECEIVED_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) struct Desktop {
     pub(super) vm: ViewModel,
@@ -45,13 +51,14 @@ pub(super) struct Desktop {
     pub(super) host_input: TextEdit,
     pub(super) invitation_input: TextEdit,
     pub(super) chat_input: TextEdit,
-    pub(super) chat_log: TextEdit,
     pub(super) logo: Option<Image>,
     _logo_cache: Option<ImageCache>,
     backend: Option<Backend>,
     pending: PendingEvents,
     waker: Option<Waker>,
     generation: u64,
+    received_check_in_flight: Option<u64>,
+    received_checked_at: Option<Instant>,
 }
 
 impl Desktop {
@@ -67,13 +74,14 @@ impl Desktop {
             host_input: TextEdit::new(""),
             invitation_input: TextEdit::new(""),
             chat_input: TextEdit::new(""),
-            chat_log: TextEdit::new(""),
             logo: None,
             _logo_cache: None,
             backend: None,
             pending: Arc::default(),
             waker: None,
             generation: 0,
+            received_check_in_flight: None,
+            received_checked_at: None,
         }
     }
 
@@ -116,11 +124,62 @@ impl Desktop {
                 None if matches!(command, Command::Close) => {
                     self.generation = self.generation.wrapping_add(1);
                     self.vm.backend_event(Event::Closed);
-                    self.sync_chat_log();
                 }
                 None => self.vm.start_failed("Phiên kết nối chưa sẵn sàng".into()),
             },
             Effect::PrepareReceive { id, filename } => self.prepare_receive(id, filename),
+            Effect::OpenFolder(path) => self.open_folder(path),
+        }
+    }
+
+    fn open_folder(&mut self, path: PathBuf) {
+        let pending = Arc::clone(&self.pending);
+        let waker = self.waker.clone();
+        let spawned = thread::Builder::new()
+            .name("vishare-open-folder".into())
+            .spawn(move || {
+                let result =
+                    file_service::open_containing_folder(&path).map_err(|error| error.to_string());
+                pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push_back(AppEvent::FolderOpened(result));
+                if let Some(waker) = waker {
+                    waker();
+                }
+            });
+        if let Err(error) = spawned {
+            self.vm.open_folder_failed(error.to_string());
+        }
+    }
+
+    fn spawn_received_check(&mut self) {
+        let generation = self.generation;
+        let pending = Arc::clone(&self.pending);
+        let waker = self.waker.clone();
+        let paths: Vec<PathBuf> = self
+            .vm
+            .received
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        let spawned = thread::Builder::new()
+            .name("vishare-received-check".into())
+            .spawn(move || {
+                let missing = file_service::missing_paths(&paths);
+                pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push_back(AppEvent::ReceivedChecked {
+                        generation,
+                        missing,
+                    });
+                if let Some(waker) = waker {
+                    waker();
+                }
+            });
+        if spawned.is_ok() {
+            self.received_check_in_flight = Some(generation);
         }
     }
 
@@ -263,7 +322,6 @@ impl Desktop {
                         self.chat_input.clear();
                     }
                     self.vm.backend_event(event);
-                    self.sync_chat_log();
                     changed = true;
                 }
                 AppEvent::Backend { .. } => {}
@@ -279,29 +337,42 @@ impl Desktop {
                     changed = true;
                 }
                 AppEvent::ReceivePrepared { .. } => {}
+                AppEvent::ReceivedChecked {
+                    generation,
+                    missing,
+                } if generation == self.generation => {
+                    if self.received_check_in_flight == Some(generation) {
+                        self.received_check_in_flight = None;
+                    }
+                    changed |= self.vm.remove_received_paths(&missing);
+                }
+                AppEvent::ReceivedChecked { .. } => {}
+                AppEvent::FolderOpened(result) => {
+                    if let Err(error) = result {
+                        self.vm.open_folder_failed(error);
+                        changed = true;
+                    }
+                }
             }
         }
-        changed |= self.vm.sample_progress(Instant::now());
+        let now = Instant::now();
+        changed |= self.vm.sample_progress(now);
+        let checking_received = self.vm.page == Page::Transfer && !self.vm.received.is_empty();
+        if checking_received
+            && self.received_check_in_flight != Some(self.generation)
+            && self
+                .received_checked_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= RECEIVED_CHECK_INTERVAL)
+        {
+            self.received_checked_at = Some(now);
+            self.spawn_received_check();
+        }
         if self.vm.has_progress() {
             tx.wake_after(Duration::from_millis(250));
+        } else if checking_received {
+            tx.wake_after(RECEIVED_CHECK_INTERVAL);
         }
         changed
-    }
-
-    fn sync_chat_log(&mut self) {
-        self.chat_log.text = self
-            .vm
-            .chat
-            .iter()
-            .map(|message| {
-                format!(
-                    "{}: {}",
-                    if message.outgoing { "Bạn" } else { "Peer" },
-                    message.text
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
     }
 }
 
@@ -340,19 +411,4 @@ pub(crate) fn run() {
         poll: Some(poll),
         ..AppSpec::new("ViShare", (1080.0, 720.0), Desktop::new, view)
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chat_log_uses_current_view_model_messages() {
-        let mut desktop = Desktop::new();
-        desktop
-            .vm
-            .backend_event(Event::ChatReceived("Xin chào".into()));
-        desktop.sync_chat_log();
-        assert_eq!(desktop.chat_log.text, "Peer: Xin chào");
-    }
 }

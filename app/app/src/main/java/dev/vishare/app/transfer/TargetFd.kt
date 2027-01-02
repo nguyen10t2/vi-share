@@ -21,6 +21,8 @@ data class TargetFd(
     val fd: Int,
     /** Đường dẫn hiển thị — gọi **sau** [commit] vì MediaStore chốt tên lúc đó. */
     val path: () -> String,
+    /** File đích còn tồn tại không — true khi không xác định được (giữ entry thay vì gỡ oan). */
+    val exists: () -> Boolean,
     val commit: () -> Unit,
     val discard: () -> Unit,
 )
@@ -49,6 +51,9 @@ internal fun prepareTarget(context: Context, rawName: String): TargetFd {
             // MediaStore tự đổi tên khi trùng ("big (2).bin") và chỉ chốt tên sau khi
             // clear IS_PENDING → đọc lúc commit, không lúc insert.
             path = { "$DEST_DIR/${displayName(resolver, uri) ?: name}" },
+            exists = {
+                runCatching { mediaStoreFileExists(resolver, uri) }.getOrDefault(true)
+            },
             commit = {
                 check(resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) == 1) {
                     "Không thể hoàn tất file trong MediaStore"
@@ -61,7 +66,13 @@ internal fun prepareTarget(context: Context, rawName: String): TargetFd {
     val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DEST_DIR)
         .also { it.mkdirs() }
     val (file, fd) = openExclusiveTarget(dir, name)
-    return TargetFd(fd, path = { file.absolutePath }, commit = {}, discard = { file.delete() })
+    return TargetFd(
+        fd,
+        path = { file.absolutePath },
+        exists = { file.exists() },
+        commit = {},
+        discard = { file.delete() },
+    )
 }
 
 private fun openExclusiveTarget(dir: File, name: String): Pair<File, Int> {
@@ -106,3 +117,40 @@ private fun openExclusiveTarget(dir: File, name: String): Pair<File, Int> {
 private fun displayName(resolver: android.content.ContentResolver, uri: Uri): String? =
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+
+/**
+ * Hàng MediaStore còn sống, không bị trash, và file thật còn trên đĩa.
+ * Cursor null = provider không trả lời → coi là không xác định (true) để giữ entry.
+ */
+@Suppress("DEPRECATION") // DATA vẫn là cách kiểm tra file thật khi MediaStore stale
+private fun mediaStoreFileExists(resolver: android.content.ContentResolver, uri: Uri): Boolean {
+    val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        arrayOf(
+            OpenableColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.IS_TRASHED,
+            MediaStore.MediaColumns.DATA,
+        )
+    } else {
+        arrayOf(OpenableColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA)
+    }
+    val cursor = resolver.query(uri, projection, null, null, null) ?: return true
+    return cursor.use {
+        if (!it.moveToFirst()) return@use false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val trashed = it.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+            if (trashed >= 0 && it.getInt(trashed) != 0) return@use false
+        }
+        val data = it.getColumnIndex(MediaStore.MediaColumns.DATA)
+        val path = if (data >= 0 && !it.isNull(data)) it.getString(data) else null
+        path?.let { saved ->
+            try {
+                Os.stat(saved)
+                true
+            } catch (error: ErrnoException) {
+                // Chỉ chắc chắn mất khi path không tồn tại; EACCES… vẫn coi là chưa rõ.
+                if (error.errno == OsConstants.ENOENT || error.errno == OsConstants.ENOTDIR) false
+                else true
+            }
+        } ?: true
+    }
+}
